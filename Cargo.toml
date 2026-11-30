@@ -1,6 +1,6 @@
 [package]
 name = "mdviewer-by-ali"
-version = "0.3.0"
+version = "0.3.1"
 edition = "2024"
 description = "MDViewerByAli — Native Offline Markdown & Mermaid Viewer (Rust + WebView2)"
 license = "MIT"

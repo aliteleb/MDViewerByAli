@@ -38,7 +38,7 @@ A fast, 100% offline Windows desktop **Markdown**, **KaTeX Math**, and **Mermaid
 
 ## Download & Install
 
-Download the latest Windows installer (`MDViewerByAli-0.3.0-Setup.exe`) from the [Releases](https://github.com/aliteleb/MDViewerByAli/releases) page.
+Download the latest Windows installer (`MDViewerByAli-0.3.1-Setup.exe`) from the [Releases](https://github.com/aliteleb/MDViewerByAli/releases) page.
 
 ## Build from Source
 
@@ -56,7 +56,7 @@ cargo test
 # Build release standalone binary (target\release\mdviewer-by-ali.exe)
 cargo build --release
 
-# Or run tests + release build + Inno Setup installer (dist\MDViewerByAli-0.3.0-Setup.exe)
+# Or run tests + release build + Inno Setup installer (dist\MDViewerByAli-0.3.1-Setup.exe)
 .\scripts\build-installer.ps1
 ```
 

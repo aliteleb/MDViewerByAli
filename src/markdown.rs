@@ -29,8 +29,20 @@ pub struct RenderedDoc {
     pub is_mermaid: bool,
     pub html: String,
     pub raw_markdown: String,
+    /// Fingerprint of the exact text this render came from. The editor sends
+    /// it back on save so the backend can detect edits made on disk meanwhile.
+    pub content_hash: String,
     pub toc: Vec<TocItem>,
     pub stats: DocStats,
+}
+
+/// Stable (per build) fingerprint of document text, as a hex string so it
+/// survives the round trip through JavaScript numbers unchanged.
+pub fn content_hash(content: &str) -> String {
+    use std::hash::{DefaultHasher, Hasher};
+    let mut h = DefaultHasher::new();
+    h.write(content.as_bytes());
+    format!("{:016x}", h.finish())
 }
 
 pub fn is_supported_file(path: &Path) -> bool {
@@ -156,6 +168,22 @@ fn slugify_heading(text: &str) -> String {
         out.pop();
     }
     out
+}
+
+/// GitHub-style de-duplication: the second "Intro" becomes `intro-1`, the
+/// third `intro-2`, so every heading anchor points at its own section.
+fn unique_slug(base: String, used: &mut std::collections::HashSet<String>) -> String {
+    if used.insert(base.clone()) {
+        return base;
+    }
+    let mut n = 1usize;
+    loop {
+        let candidate = format!("{base}-{n}");
+        if used.insert(candidate.clone()) {
+            return candidate;
+        }
+        n += 1;
+    }
 }
 
 fn trim_matched_url(raw: &str) -> &str {
@@ -472,6 +500,7 @@ pub fn render_document(content: &str, path: &Path) -> RenderedDoc {
             is_mermaid: true,
             html,
             raw_markdown: content.to_string(),
+            content_hash: content_hash(content),
             toc: Vec::new(),
             stats,
         };
@@ -496,6 +525,7 @@ pub fn render_document(content: &str, path: &Path) -> RenderedDoc {
     let mut metadata_buffer = String::new();
 
     let mut in_heading: Option<u8> = None;
+    let mut used_slugs: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut heading_events: Vec<Event<'_>> = Vec::new();
     let mut heading_text = String::new();
 
@@ -526,7 +556,7 @@ pub fn render_document(content: &str, path: &Path) -> RenderedDoc {
                 Event::End(TagEnd::Heading(_)) => {
                     let id = format!("h-{}", toc.len());
                     let text = heading_text.trim().to_string();
-                    let slug = slugify_heading(&text);
+                    let slug = unique_slug(slugify_heading(&text), &mut used_slugs);
                     let escaped_slug = html_escape(&slug);
                     toc.push(TocItem {
                         id: id.clone(),
@@ -712,6 +742,7 @@ pub fn render_document(content: &str, path: &Path) -> RenderedDoc {
         is_mermaid: false,
         html,
         raw_markdown: content.to_string(),
+        content_hash: content_hash(content),
         toc,
         stats,
     }
@@ -782,6 +813,20 @@ fn render_markdown(source: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn duplicate_headings_get_unique_slugs() {
+        let doc = render_document("# Intro\n\n## Intro\n\n### Intro\n\n# Intro 1\n", Path::new("a.md"));
+        for slug in ["\"intro\"", "\"intro-1\"", "\"intro-2\""] {
+            assert!(
+                doc.html.contains(&format!("data-slug={slug}")),
+                "missing {slug} in {}",
+                doc.html
+            );
+        }
+        // A heading literally named "Intro 1" must not collide with the generated intro-1.
+        assert!(doc.html.contains("data-slug=\"intro-1-1\""), "{}", doc.html);
+    }
 
     #[test]
     fn renders_tables_and_tasklists() {

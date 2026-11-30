@@ -8,6 +8,7 @@ mod font_assets;
 mod katex_assets;
 mod markdown;
 mod printing;
+mod save;
 mod session;
 mod single_instance;
 mod watcher;
@@ -152,6 +153,10 @@ enum IpcMessage {
     SaveFile {
         path: String,
         content: String,
+        #[serde(default)]
+        base_hash: Option<String>,
+        #[serde(default)]
+        force: bool,
     },
     PrintDocument {
         options: printing::PrintOptions,
@@ -868,7 +873,7 @@ fn main() {
                     if let Some(wv) = webview.as_ref() {
                         let canonical =
                             fs::canonicalize(&new_path).unwrap_or_else(|_| new_path.clone());
-                        if let Err(err) = fs::write(&canonical, &content) {
+                        if let Err(err) = save::write_atomic(&canonical, &content) {
                             if let (Ok(op), Ok(e)) = (
                                 serde_json::to_string(&old_path),
                                 serde_json::to_string(&err.to_string()),
@@ -1039,27 +1044,38 @@ fn main() {
                                 push_doc_to_webview(wv, "__MDV_LIVE_PREVIEW__", &rendered);
                             }
                         }
-                        IpcMessage::SaveFile { path, content } => {
+                        IpcMessage::SaveFile {
+                            path,
+                            content,
+                            base_hash,
+                            force,
+                        } => {
                             if let Some(wv) = webview.as_ref() {
                                 if path.is_empty() || path == "Welcome-Demo.md" {
                                     spawn_save_as_dialog(proxy.clone(), path, content);
                                 } else {
                                     let target = PathBuf::from(&path);
                                     let write_result = if is_known_doc(&target) {
-                                        fs::write(&target, &content)
+                                        save::save_in_place(
+                                            &target,
+                                            &content,
+                                            base_hash.as_deref(),
+                                            force,
+                                        )
                                     } else {
-                                        Err(std::io::Error::new(
-                                            std::io::ErrorKind::PermissionDenied,
-                                            "Refused to save: this file was not opened in the viewer",
+                                        Err(save::SaveError::Io(
+                                            "Refused to save: this file was not opened in the viewer"
+                                                .to_string(),
                                         ))
                                     };
                                     if let Err(err) = write_result {
+                                        let conflict = matches!(err, save::SaveError::Conflict);
                                         if let (Ok(op), Ok(e)) = (
                                             serde_json::to_string(&path),
-                                            serde_json::to_string(&err.to_string()),
+                                            serde_json::to_string(&err.message()),
                                         ) {
                                             let _ = wv.evaluate_script(&format!(
-                                                "window.__MDV_FILE_SAVED__({op}, null, false, {e});"
+                                                "window.__MDV_FILE_SAVED__({op}, null, false, {e}, {conflict});"
                                             ));
                                         }
                                     } else {

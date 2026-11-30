@@ -896,7 +896,21 @@
     renderDocumentIntoWorkspace(doc, keepScroll);
   };
 
-  window.__MDV_FILE_SAVED__ = function (oldPath, newDoc, ok, errMsg) {
+  window.__MDV_FILE_SAVED__ = function (oldPath, newDoc, ok, errMsg, conflict) {
+    if (conflict) {
+      const tab = findTabByPath(oldPath);
+      const name = tab && tab.doc ? tab.doc.filename : 'This file';
+      const overwrite = window.confirm(
+        `${name} was changed on disk by another program since you started editing.\n\n` +
+        'OK — overwrite it with your version\nCancel — keep editing (nothing is saved)'
+      );
+      if (overwrite && tab && tab.id === state.activeTabId) {
+        saveActiveTab(true);
+      } else if (!overwrite) {
+        window.__MDV_TOAST__('Not saved: file changed on disk', true);
+      }
+      return;
+    }
     if (!ok || !newDoc) {
       window.__MDV_TOAST__(errMsg || 'Failed to save file', true);
       return;
@@ -1752,13 +1766,11 @@
     if (direct) return direct;
     const targetSlug = slugifyHeading(decoded);
     if (!targetSlug) return null;
-    const headings = mdBody.querySelectorAll('h1, h2, h3, h4, h5, h6');
-    for (const h of headings) {
-      if (h.dataset.slug === targetSlug || slugifyHeading(h.textContent) === targetSlug) {
-        return h;
-      }
-    }
-    return null;
+    const headings = Array.from(mdBody.querySelectorAll('h1, h2, h3, h4, h5, h6'));
+    // Exact (de-duplicated) slug first, so `#intro-1` reaches the second "Intro".
+    return headings.find((h) => h.dataset.slug === targetSlug)
+      || headings.find((h) => slugifyHeading(h.textContent) === targetSlug)
+      || null;
   }
 
   function handleLinkActivation(e) {
@@ -1904,7 +1916,7 @@
   let livePreviewTimer = null;
   let tabsRenderTimer = null;
 
-  function saveActiveTab() {
+  function saveActiveTab(force = false) {
     const tab = activeTab();
     if (!tab || tab.kind !== 'doc' || !tab.doc) return;
     const content = state.editMode
@@ -1912,7 +1924,13 @@
       : typeof tab.draft === 'string'
         ? tab.draft
         : tab.doc.raw_markdown || '';
-    postIpc({ type: 'save_file', path: tab.doc.path, content });
+    postIpc({
+      type: 'save_file',
+      path: tab.doc.path,
+      content,
+      base_hash: tab.doc.content_hash || null,
+      force: force === true,
+    });
   }
 
   btnEditorSave.addEventListener('click', saveActiveTab);
