@@ -632,7 +632,9 @@
 
       const icon = document.createElement('span');
       icon.className = 'tab-icon';
-      icon.innerHTML = tab.kind === 'doc' && tab.doc && tab.doc.is_mermaid
+      icon.innerHTML = tab.kind === 'doc' && tab.doc && tab.doc.is_json
+        ? '<svg width="13" height="13" viewBox="0 0 16 16" fill="none"><path d="M5.5 2.5c-1.5 0-2 .7-2 2v1.6c0 .9-.6 1.4-1.5 1.9.9.5 1.5 1 1.5 1.9v1.6c0 1.3.5 2 2 2M10.5 2.5c1.5 0 2 .7 2 2v1.6c0 .9.6 1.4 1.5 1.9-.9.5-1.5 1-1.5 1.9v1.6c0 1.3-.5 2-2 2" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg>'
+        : tab.kind === 'doc' && tab.doc && tab.doc.is_mermaid
         ? '<svg width="13" height="13" viewBox="0 0 16 16" fill="none"><rect x="2" y="2.5" width="4.5" height="4" rx="1" stroke="currentColor" stroke-width="1.3"/><rect x="9.5" y="9.5" width="4.5" height="4" rx="1" stroke="currentColor" stroke-width="1.3"/><path d="M6.5 4.5h2a1.5 1.5 0 0 1 1.5 1.5v3.5" stroke="currentColor" stroke-width="1.3"/></svg>'
         : '<svg width="13" height="13" viewBox="0 0 16 16" fill="none"><path d="M4 2.2h5.2l3 3V13.8a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V3.2a1 1 0 0 1 1-1Z" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/></svg>';
       btn.appendChild(icon);
@@ -905,14 +907,56 @@
     renderDocumentIntoWorkspace(doc, keepScroll);
   };
 
-  window.__MDV_FILE_SAVED__ = function (oldPath, newDoc, ok, errMsg, conflict) {
+  /**
+   * In-app confirmation dialog (instead of window.confirm, whose browser
+   * dialog would show the page's address). Resolves true for the primary action.
+   */
+  function askConfirm({ title, message, okLabel, cancelLabel = 'Cancel', danger = false }) {
+    return new Promise((resolve) => {
+      const backdrop = el('div', 'mdv-dialog-backdrop');
+      const dialog = el('div', 'mdv-dialog');
+      dialog.setAttribute('role', 'alertdialog');
+      dialog.setAttribute('aria-modal', 'true');
+      dialog.appendChild(el('div', 'mdv-dialog-title', title));
+      dialog.appendChild(el('div', 'mdv-dialog-message', message));
+      const actions = el('div', 'mdv-dialog-actions');
+      const cancel = el('button', 'btn-secondary', cancelLabel);
+      const ok = el('button', danger ? 'btn-primary danger' : 'btn-primary', okLabel);
+      cancel.type = 'button';
+      ok.type = 'button';
+      actions.append(cancel, ok);
+      dialog.appendChild(actions);
+      backdrop.appendChild(dialog);
+      document.body.appendChild(backdrop);
+
+      const finish = (result) => {
+        document.removeEventListener('keydown', onKey, true);
+        backdrop.remove();
+        resolve(result);
+      };
+      const onKey = (e) => {
+        if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); finish(false); }
+        else if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); finish(document.activeElement !== cancel); }
+      };
+      document.addEventListener('keydown', onKey, true);
+      cancel.addEventListener('click', () => finish(false));
+      ok.addEventListener('click', () => finish(true));
+      backdrop.addEventListener('mousedown', (e) => { if (e.target === backdrop) finish(false); });
+      cancel.focus();
+    });
+  }
+
+  window.__MDV_FILE_SAVED__ = async function (oldPath, newDoc, ok, errMsg, conflict) {
     if (conflict) {
       const tab = findTabByPath(oldPath);
       const name = tab && tab.doc ? tab.doc.filename : 'This file';
-      const overwrite = window.confirm(
-        `${name} was changed on disk by another program since you started editing.\n\n` +
-        'OK — overwrite it with your version\nCancel — keep editing (nothing is saved)'
-      );
+      const overwrite = await askConfirm({
+        title: 'File changed on disk',
+        message: `${name} was changed by another program since you started editing. Overwrite it with your version?`,
+        okLabel: 'Overwrite',
+        cancelLabel: 'Keep editing',
+        danger: true,
+      });
       if (overwrite && tab && tab.id === state.activeTabId) {
         saveActiveTab(true);
       } else if (!overwrite) {
@@ -1069,6 +1113,8 @@
   function renderDocumentIntoWorkspace(doc, restoreScrollTop) {
     document.title = `${doc.filename} — MDViewerByAli`;
     mdBody.replaceChildren(sanitizeHtml(doc.html));
+    const jsonToc = doc.is_json ? renderJsonDocument(mdBody, doc, activeTab()) : null;
+    if (!doc.is_json) jsonView = null;
     if (state.rawMode) syncRawView(doc);
 
     updateSidebarVisibility();
@@ -1076,9 +1122,11 @@
     const isDemo = doc.path === 'Welcome-Demo.md';
     liveBadge.classList.toggle('paused', isDemo);
     liveText.textContent = isDemo ? 'Demo' : 'Live';
-    docStatsText.textContent = `${doc.stats.words} words · ${doc.stats.read_minutes}m · ${doc.stats.size_label}`;
+    docStatsText.textContent = doc.is_json
+      ? `JSON · ${(doc.stats.lines || 0).toLocaleString()} lines · ${doc.stats.size_label}`
+      : `${doc.stats.words} words · ${doc.stats.read_minutes}m · ${doc.stats.size_label}`;
 
-    buildToC(doc.toc);
+    buildToC(jsonToc || doc.toc);
     highlightCodeBlocks();
     initMath();
     initMermaid();
@@ -1669,6 +1717,460 @@
     }
   }
 
+  // ── JSON Viewer ────────────────────────────────────────────────
+  // .json files render as a collapsible tree. The parser below keeps key
+  // order, duplicate keys and the exact source text of numbers (so values
+  // beyond JavaScript's safe-integer range are shown as written), and
+  // reports the line/column of syntax errors.
+  const JSON_CHUNK = 500;           // children rendered per "show more" step
+  const JSON_LONG_STRING = 5000;    // longer strings are shortened until clicked
+  const JSON_IDENT = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
+  const JSON_ESCAPES = { '"': '"', '\\': '\\', '/': '/', b: '\b', f: '\f', n: '\n', r: '\r', t: '\t' };
+  const jsonStates = new Map();     // tab id -> { path, expanded, shown, selected }
+  let jsonView = null;              // what is on screen: { root, st, tree, pathLabel, selectedNode }
+
+  function parseJsonText(text) {
+    const s = text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
+    const n = s.length;
+    let i = 0;
+    let count = 0;
+    const fail = (message) => {
+      const err = new Error(message);
+      err.pos = i;
+      throw err;
+    };
+    const skipWs = () => {
+      while (i < n) {
+        const c = s.charCodeAt(i);
+        if (c === 32 || c === 10 || c === 13 || c === 9) i++;
+        else break;
+      }
+    };
+    const parseString = () => {
+      i++; // opening quote
+      let out = '';
+      let start = i;
+      for (;;) {
+        if (i >= n) fail('Unterminated string');
+        const c = s.charCodeAt(i);
+        if (c === 34) {
+          out += s.slice(start, i);
+          i++;
+          return out;
+        }
+        if (c === 92) {
+          out += s.slice(start, i);
+          const e = s[i + 1];
+          if (e === 'u') {
+            const hex = s.slice(i + 2, i + 6);
+            if (!/^[0-9a-fA-F]{4}$/.test(hex)) fail('Invalid \\u escape');
+            out += String.fromCharCode(parseInt(hex, 16));
+            i += 6;
+          } else if (Object.prototype.hasOwnProperty.call(JSON_ESCAPES, e)) {
+            out += JSON_ESCAPES[e];
+            i += 2;
+          } else {
+            fail('Invalid escape sequence in string');
+          }
+          start = i;
+          continue;
+        }
+        if (c < 32) fail('Line break or control character inside a string');
+        i++;
+      }
+    };
+    const NUMBER = /-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?/y;
+    const parseValue = (depth) => {
+      if (depth > 1500) fail('Nesting is too deep');
+      skipWs();
+      if (i >= n) fail('Unexpected end of file');
+      count++;
+      const c = s[i];
+      if (c === '{') {
+        i++;
+        const entries = [];
+        skipWs();
+        if (s[i] === '}') { i++; return { t: 'object', entries }; }
+        for (;;) {
+          skipWs();
+          if (s[i] !== '"') fail('Expected a "quoted" property name');
+          const key = parseString();
+          skipWs();
+          if (s[i] !== ':') fail('Expected ":" after the property name');
+          i++;
+          entries.push([key, parseValue(depth + 1)]);
+          skipWs();
+          if (s[i] === ',') { i++; continue; }
+          if (s[i] === '}') { i++; return { t: 'object', entries }; }
+          fail('Expected "," or "}"');
+        }
+      }
+      if (c === '[') {
+        i++;
+        const items = [];
+        skipWs();
+        if (s[i] === ']') { i++; return { t: 'array', items }; }
+        for (;;) {
+          items.push(parseValue(depth + 1));
+          skipWs();
+          if (s[i] === ',') { i++; continue; }
+          if (s[i] === ']') { i++; return { t: 'array', items }; }
+          fail('Expected "," or "]"');
+        }
+      }
+      if (c === '"') return { t: 'string', v: parseString() };
+      if (c === '-' || (c >= '0' && c <= '9')) {
+        NUMBER.lastIndex = i;
+        const m = NUMBER.exec(s);
+        if (!m) fail('Invalid number');
+        i += m[0].length;
+        return { t: 'number', raw: m[0] };
+      }
+      if (s.startsWith('true', i)) { i += 4; return { t: 'bool', v: true }; }
+      if (s.startsWith('false', i)) { i += 5; return { t: 'bool', v: false }; }
+      if (s.startsWith('null', i)) { i += 4; return { t: 'null' }; }
+      fail(`Unexpected character ${JSON.stringify(c)}`);
+    };
+    try {
+      const root = parseValue(0);
+      skipWs();
+      if (i < n) fail('Unexpected content after the end of the JSON value');
+      return { ok: true, root, count };
+    } catch (err) {
+      const pos = typeof err.pos === 'number' ? err.pos : i;
+      const before = s.slice(0, pos);
+      const line = before.split('\n').length;
+      const col = pos - before.lastIndexOf('\n');
+      const message = err instanceof RangeError ? 'Nesting is too deep' : err.message;
+      return { ok: false, message, line, col, lineText: s.split('\n')[line - 1] || '' };
+    }
+  }
+
+  const isJsonContainer = (node) => node.t === 'object' || node.t === 'array';
+  const jsonChildCount = (node) => (node.t === 'object' ? node.entries.length : node.items.length);
+  const jsonChildPath = (parent, key, isIndex) =>
+    isIndex ? `${parent}[${key}]` : JSON_IDENT.test(key) ? `${parent}.${key}` : `${parent}[${JSON.stringify(key)}]`;
+
+  function jsonChildren(node, path) {
+    return node.t === 'object'
+      ? node.entries.map(([k, v]) => ({ key: k, isIndex: false, node: v, path: jsonChildPath(path, k, false) }))
+      : node.items.map((v, idx) => ({ key: String(idx), isIndex: true, node: v, path: jsonChildPath(path, idx, true) }));
+  }
+
+  /** Pretty JSON text of a node, with numbers exactly as written in the file. */
+  function jsonToText(node, indent = '') {
+    const inner = indent + '  ';
+    switch (node.t) {
+      case 'object':
+        return node.entries.length === 0 ? '{}'
+          : `{\n${node.entries.map(([k, v]) => `${inner}${JSON.stringify(k)}: ${jsonToText(v, inner)}`).join(',\n')}\n${indent}}`;
+      case 'array':
+        return node.items.length === 0 ? '[]'
+          : `[\n${node.items.map((v) => inner + jsonToText(v, inner)).join(',\n')}\n${indent}]`;
+      case 'string': return JSON.stringify(node.v);
+      case 'number': return node.raw;
+      case 'bool': return String(node.v);
+      default: return 'null';
+    }
+  }
+
+  /** Expansion state for this tab; reset when the tab shows another file. */
+  function jsonStateFor(tab, doc, parsed) {
+    const id = tab ? tab.id : 'none';
+    let st = jsonStates.get(id);
+    if (!st || st.path !== doc.path) {
+      st = { path: doc.path, expanded: new Set(['$']), shown: new Map(), selected: '$' };
+      if (parsed.ok) {
+        if (parsed.count <= 400) {
+          jsonCollectContainers(parsed.root, '$', Infinity).forEach((p) => st.expanded.add(p));
+        } else if (isJsonContainer(parsed.root) && jsonChildCount(parsed.root) <= 50) {
+          jsonCollectContainers(parsed.root, '$', 1).forEach((p) => st.expanded.add(p));
+        }
+      }
+      jsonStates.set(id, st);
+    }
+    return st;
+  }
+
+  /** Paths of container nodes down to `maxDepth` levels below `path`. */
+  function jsonCollectContainers(node, path, maxDepth, out = []) {
+    if (!isJsonContainer(node)) return out;
+    out.push(path);
+    if (maxDepth <= 0) return out;
+    for (const child of jsonChildren(node, path)) {
+      jsonCollectContainers(child.node, child.path, maxDepth - 1, out);
+    }
+    return out;
+  }
+
+  function el(tag, className, text) {
+    const e = document.createElement(tag);
+    if (className) e.className = className;
+    if (text !== undefined) e.textContent = text;
+    return e;
+  }
+
+  function jsonPrimitive(node) {
+    if (node.t === 'string') {
+      const shown = JSON.stringify(node.v);
+      if (/^https?:\/\/\S+$/i.test(node.v)) {
+        const a = el('a', 'jn-val jn-string', shown);
+        a.href = node.v; // opened externally by the shared link handler
+        return a;
+      }
+      if (shown.length > JSON_LONG_STRING) {
+        const span = el('span', 'jn-val jn-string', shown.slice(0, JSON_LONG_STRING));
+        const more = el('span', 'jn-more', ` … +${(shown.length - JSON_LONG_STRING).toLocaleString()} chars`);
+        more.title = 'Show the whole string';
+        more.addEventListener('click', (e) => {
+          e.stopPropagation();
+          span.textContent = shown;
+        });
+        span.appendChild(more);
+        return span;
+      }
+      return el('span', 'jn-val jn-string', shown);
+    }
+    if (node.t === 'number') return el('span', 'jn-val jn-number', node.raw);
+    if (node.t === 'bool') return el('span', 'jn-val jn-bool', String(node.v));
+    return el('span', 'jn-val jn-null', 'null');
+  }
+
+  function renderJsonNode(node, path, key, isIndex, depth, last) {
+    const st = jsonView.st;
+    const wrap = el('div', 'jn');
+    wrap.dataset.path = path;
+    const line = el('div', 'jn-line');
+    line.style.paddingLeft = `${depth * 18 + 6}px`;
+    if (st.selected === path) line.classList.add('selected');
+    const comma = last ? '' : ',';
+    const container = isJsonContainer(node);
+    const count = container ? jsonChildCount(node) : 0;
+    const expanded = container && count > 0 && st.expanded.has(path);
+
+    const toggle = el('span', 'jn-toggle', container && count > 0 ? (expanded ? '▾' : '▸') : '');
+    line.appendChild(toggle);
+    if (key !== null) {
+      line.appendChild(el('span', isIndex ? 'jn-key jn-index' : 'jn-key', isIndex ? key : JSON.stringify(key)));
+      line.appendChild(el('span', 'jn-punct', ': '));
+    }
+
+    const rerender = () => {
+      const fresh = renderJsonNode(node, path, key, isIndex, depth, last);
+      wrap.replaceWith(fresh);
+    };
+    // Click a row to select it (path / copy); clicking an object or array
+    // row also expands or collapses it.
+    line.addEventListener('click', (e) => {
+      if (e.target.closest('a, .jn-more')) return;
+      if (window.getSelection && String(window.getSelection()).length > 0) return; // selecting text
+      selectJsonPath(path, node, line);
+      if (container && count > 0) {
+        if (st.expanded.has(path)) st.expanded.delete(path);
+        else st.expanded.add(path);
+        rerender();
+      }
+    });
+
+    if (!container) {
+      line.appendChild(jsonPrimitive(node));
+      if (comma) line.appendChild(el('span', 'jn-punct', comma));
+      wrap.appendChild(line);
+      return wrap;
+    }
+
+    const [open, close] = node.t === 'object' ? ['{', '}'] : ['[', ']'];
+    const noun = node.t === 'object' ? (count === 1 ? 'key' : 'keys') : (count === 1 ? 'item' : 'items');
+    if (!expanded) {
+      line.appendChild(el('span', 'jn-punct', open));
+      if (count > 0) line.appendChild(el('span', 'jn-ellipsis', '…'));
+      line.appendChild(el('span', 'jn-punct', close + comma));
+      if (count > 0) line.appendChild(el('span', 'jn-count', `${count.toLocaleString()} ${noun}`));
+      wrap.appendChild(line);
+      return wrap;
+    }
+
+    line.appendChild(el('span', 'jn-punct', open));
+    line.appendChild(el('span', 'jn-count', `${count.toLocaleString()} ${noun}`));
+    wrap.appendChild(line);
+
+    const children = el('div', 'jn-children');
+    const limit = st.shown.get(path) || JSON_CHUNK;
+    const list = jsonChildren(node, path);
+    list.slice(0, limit).forEach((child, idx) => {
+      children.appendChild(renderJsonNode(child.node, child.path, child.key, child.isIndex, depth + 1, idx === list.length - 1));
+    });
+    if (list.length > limit) {
+      const more = el('div', 'jn-line jn-show-more');
+      more.style.paddingLeft = `${(depth + 1) * 18 + 24}px`;
+      const remaining = list.length - limit;
+      more.textContent = `Show ${Math.min(JSON_CHUNK, remaining).toLocaleString()} more (${remaining.toLocaleString()} remaining)`;
+      more.addEventListener('click', () => {
+        st.shown.set(path, limit + JSON_CHUNK);
+        rerender();
+      });
+      children.appendChild(more);
+    }
+    wrap.appendChild(children);
+
+    const closing = el('div', 'jn-line');
+    closing.style.paddingLeft = `${depth * 18 + 6}px`;
+    closing.appendChild(el('span', 'jn-toggle', ''));
+    closing.appendChild(el('span', 'jn-punct', close + comma));
+    wrap.appendChild(closing);
+    return wrap;
+  }
+
+  function selectJsonPath(path, node, line) {
+    if (!jsonView) return;
+    jsonView.st.selected = path;
+    jsonView.selectedNode = node;
+    jsonView.pathLabel.textContent = path;
+    jsonView.pathLabel.title = path;
+    jsonView.tree.querySelectorAll('.jn-line.selected').forEach((l) => l.classList.remove('selected'));
+    if (line) line.classList.add('selected');
+  }
+
+  function rerenderJsonTree() {
+    if (!jsonView) return;
+    const keepScroll = readerScroll.scrollTop;
+    jsonView.tree.replaceChildren(renderJsonNode(jsonView.root, '$', null, false, 0, true));
+    tagJsonTopLevel();
+    readerScroll.scrollTop = keepScroll;
+  }
+
+  /** Gives top-level rows ids so the Outline can jump to them. */
+  function tagJsonTopLevel() {
+    if (!jsonView || jsonView.root.t !== 'object') return;
+    const top = jsonView.tree.querySelector('.jn > .jn-children');
+    if (!top) return;
+    Array.from(top.children).forEach((row, idx) => { if (row.classList.contains('jn')) row.id = `json-top-${idx}`; });
+  }
+
+  async function copyText(text, okMessage) {
+    try {
+      await navigator.clipboard.writeText(text);
+      window.__MDV_TOAST__(okMessage);
+      return;
+    } catch (_) {
+      // Falls through: the async API needs a focused window.
+    }
+    const area = document.createElement('textarea');
+    area.value = text;
+    area.setAttribute('readonly', '');
+    area.style.position = 'fixed';
+    area.style.opacity = '0';
+    document.body.appendChild(area);
+    area.select();
+    const ok = document.execCommand('copy');
+    area.remove();
+    window.__MDV_TOAST__(ok ? okMessage : 'Could not copy to the clipboard', !ok);
+  }
+
+  /**
+   * Renders a JSON document into `container` and returns Outline entries
+   * (top-level keys of an object).
+   */
+  function renderJsonDocument(container, doc, tab) {
+    const parsed = parseJsonText(doc.raw_markdown || '');
+    container.replaceChildren();
+    const view = el('div', 'json-view');
+    container.appendChild(view);
+
+    if (!parsed.ok) {
+      jsonView = null;
+      const box = el('div', 'json-error');
+      box.appendChild(el('div', 'json-error-title', `Invalid JSON — line ${parsed.line}, column ${parsed.col}`));
+      box.appendChild(el('div', 'json-error-msg', parsed.message));
+      const code = el('pre', 'json-error-line');
+      code.dir = 'ltr';
+      code.textContent = `${parsed.lineText}\n${' '.repeat(Math.max(0, parsed.col - 1))}^`;
+      box.appendChild(code);
+      box.appendChild(el('div', 'json-error-hint', 'Fix it in the editor (Ctrl+E) or view the raw text (Ctrl+U).'));
+      view.appendChild(box);
+      return [];
+    }
+
+    const st = jsonStateFor(tab, doc, parsed);
+    const bar = el('div', 'json-toolbar');
+    const btn = (label, title, onClick) => {
+      const b = el('button', 'json-btn', label);
+      b.type = 'button';
+      b.title = title;
+      b.addEventListener('click', onClick);
+      bar.appendChild(b);
+      return b;
+    };
+    btn('Expand all', 'Expand every level', () => {
+      const tooBig = parsed.count > 50000;
+      jsonCollectContainers(parsed.root, '$', tooBig ? 3 : Infinity).forEach((p) => st.expanded.add(p));
+      if (tooBig) window.__MDV_TOAST__('Large file: expanded the first 3 levels');
+      rerenderJsonTree();
+    });
+    btn('Collapse all', 'Collapse to the top level', () => {
+      st.expanded = new Set(['$']);
+      rerenderJsonTree();
+    });
+    const pathLabel = el('span', 'json-path', st.selected || '$');
+    pathLabel.dir = 'ltr';
+    bar.appendChild(pathLabel);
+    btn('Copy path', 'Copy the path of the selected item', () => copyText(jsonView.st.selected || '$', 'Path copied'));
+    btn('Copy value', 'Copy the selected item as JSON', () =>
+      copyText(jsonToText(jsonView.selectedNode || parsed.root), 'Value copied'));
+    const kinds = { object: 'Object', array: 'Array' };
+    const summary = isJsonContainer(parsed.root)
+      ? `${kinds[parsed.root.t]} · ${jsonChildCount(parsed.root).toLocaleString()} ${parsed.root.t === 'object' ? 'keys' : 'items'} · ${parsed.count.toLocaleString()} values`
+      : 'Single value';
+    bar.appendChild(el('span', 'json-summary', summary));
+    view.appendChild(bar);
+
+    const tree = el('div', 'json-tree');
+    tree.dir = 'ltr';
+    view.appendChild(tree);
+    jsonView = { root: parsed.root, st, tree, pathLabel, selectedNode: parsed.root, count: parsed.count };
+    tree.appendChild(renderJsonNode(parsed.root, '$', null, false, 0, true));
+    tagJsonTopLevel();
+
+    return parsed.root.t === 'object'
+      ? parsed.root.entries.slice(0, 500).map(([k], idx) => ({ id: `json-top-${idx}`, level: 1, text: k }))
+      : [];
+  }
+
+  /**
+   * For Ctrl+F in a JSON document: expands every collapsed branch that holds
+   * a matching key or value, so the in-page search can find it.
+   */
+  function revealJsonMatches(needle) {
+    if (!jsonView || !needle || jsonView.count > 300000) return;
+    const st = jsonView.st;
+    let changed = false;
+    let matches = 0;
+    const walk = (node, path, ancestors) => {
+      if (matches > 2000) return;
+      if (!isJsonContainer(node)) {
+        const text = node.t === 'string' ? node.v : node.t === 'number' ? node.raw : node.t === 'bool' ? String(node.v) : 'null';
+        if (foldForSearch(text).folded.includes(needle)) reveal(ancestors);
+        return;
+      }
+      const kids = jsonChildren(node, path);
+      kids.forEach((child, idx) => {
+        const chain = [...ancestors, { path, idx }];
+        if (!child.isIndex && foldForSearch(child.key).folded.includes(needle)) reveal(chain);
+        walk(child.node, child.path, chain);
+      });
+    };
+    const reveal = (chain) => {
+      matches++;
+      for (const { path, idx } of chain) {
+        if (!st.expanded.has(path)) { st.expanded.add(path); changed = true; }
+        const limit = st.shown.get(path) || JSON_CHUNK;
+        if (idx >= limit) { st.shown.set(path, Math.ceil((idx + 1) / JSON_CHUNK) * JSON_CHUNK); changed = true; }
+      }
+    };
+    walk(jsonView.root, '$', []);
+    if (changed) rerenderJsonTree();
+  }
+
   // ── Search Text Folding (shared by Ctrl+F and folder search) ───
   // Case-insensitive and Arabic-aware, mirroring search.rs: tashkeel and
   // tatweel are ignored, أ إ آ ٱ → ا, ى → ي, ة → ه.
@@ -1878,6 +2380,8 @@
 
     const needle = foldForSearch(q).folded;
     if (!needle) return;
+    const cur = activeTab();
+    if (cur && cur.doc && cur.doc.is_json) revealJsonMatches(needle);
     const walker = document.createTreeWalker(mdBody, NodeFilter.SHOW_TEXT, {
       acceptNode(node) {
         if (!node.nodeValue || !node.nodeValue.trim()) return NodeFilter.FILTER_REJECT;
@@ -2380,6 +2884,10 @@
     const tab = activeTab();
     if (!tab || tab.kind !== 'doc' || !tab.doc) {
       window.__MDV_TOAST__('Open a document to export it', true);
+      return;
+    }
+    if (tab.doc.is_json) {
+      window.__MDV_TOAST__('HTML export is for Markdown documents — use Print / PDF for JSON', true);
       return;
     }
     const container = document.createElement('div');

@@ -20,6 +20,7 @@ pub struct DocStats {
     pub read_minutes: usize,
     pub size_bytes: u64,
     pub size_label: String,
+    pub lines: usize,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -27,6 +28,9 @@ pub struct RenderedDoc {
     pub path: String,
     pub filename: String,
     pub is_mermaid: bool,
+    /// JSON documents are rendered as an interactive tree by the page;
+    /// `html` is only a placeholder for them.
+    pub is_json: bool,
     pub html: String,
     pub raw_markdown: String,
     /// Fingerprint of the exact text this render came from. The editor sends
@@ -51,8 +55,14 @@ pub fn is_supported_file(path: &Path) -> bool {
     };
     matches!(
         ext.to_ascii_lowercase().as_str(),
-        "md" | "markdown" | "mmd" | "mermaid" | "txt"
+        "md" | "markdown" | "mmd" | "mermaid" | "txt" | "json"
     )
+}
+
+pub fn is_json_file(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
 }
 
 pub fn is_mermaid_file(path: &Path) -> bool {
@@ -490,7 +500,22 @@ pub fn render_document(content: &str, path: &Path) -> RenderedDoc {
         read_minutes,
         size_bytes,
         size_label: format_size(size_bytes),
+        lines: content.lines().count(),
     };
+
+    if is_json_file(path) {
+        return RenderedDoc {
+            path: path_str,
+            filename,
+            is_mermaid: false,
+            is_json: true,
+            html: "<div class=\"json-view\"></div>".to_string(),
+            raw_markdown: content.to_string(),
+            content_hash: content_hash(content),
+            toc: Vec::new(),
+            stats,
+        };
+    }
 
     if is_mermaid_file(path) {
         let html = format!("<div class=\"mermaid\">{}</div>", html_escape(content.trim()));
@@ -498,6 +523,7 @@ pub fn render_document(content: &str, path: &Path) -> RenderedDoc {
             path: path_str,
             filename,
             is_mermaid: true,
+            is_json: false,
             html,
             raw_markdown: content.to_string(),
             content_hash: content_hash(content),
@@ -740,6 +766,7 @@ pub fn render_document(content: &str, path: &Path) -> RenderedDoc {
         path: path_str,
         filename,
         is_mermaid: false,
+        is_json: false,
         html,
         raw_markdown: content.to_string(),
         content_hash: content_hash(content),
@@ -813,6 +840,23 @@ fn render_markdown(source: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn json_files_are_supported_and_left_to_the_tree_viewer() {
+        assert!(is_supported_file(Path::new("data/config.JSON")));
+        let doc = render_document("{
+  \"a\": [1, 2]
+}
+", Path::new("config.json"));
+        assert!(doc.is_json && !doc.is_mermaid);
+        assert_eq!(doc.html, "<div class=\"json-view\"></div>");
+        assert_eq!(doc.raw_markdown, "{
+  \"a\": [1, 2]
+}
+");
+        assert_eq!(doc.stats.lines, 3);
+        assert!(!render_document("# x", Path::new("a.md")).is_json);
+    }
 
     #[test]
     fn duplicate_headings_get_unique_slugs() {

@@ -8,7 +8,6 @@ use std::{
     fs,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
-    time::{Duration, Instant},
 };
 
 use serde::Serialize;
@@ -29,8 +28,6 @@ use crate::{
 /// Path the UI uses for the built-in welcome document.
 pub const DEMO_PATH: &str = "Welcome-Demo.md";
 
-/// Watcher events this soon after our own save are echoes of it.
-const SELF_SAVE_ECHO_WINDOW: Duration = Duration::from_millis(1200);
 
 pub struct Documents {
     allowed_dirs: AllowedDirs,
@@ -39,7 +36,10 @@ pub struct Documents {
     /// path_key of every folder opened by the user (searchable, refreshable).
     known_folders: HashSet<String>,
     watcher: Option<FileWatcher>,
-    last_self_saves: HashMap<String, Instant>,
+    /// path_key -> content_hash of the text the page currently shows. A
+    /// watcher event whose file still has that text (e.g. the echo of our own
+    /// save, or a touch) needs no reload; any real change does.
+    shown: HashMap<String, String>,
     recent: RecentList,
 }
 
@@ -76,7 +76,7 @@ impl Documents {
             known: HashSet::new(),
             known_folders: HashSet::new(),
             watcher: FileWatcher::new(proxy).ok(),
-            last_self_saves: HashMap::new(),
+            shown: HashMap::new(),
             recent: RecentList::load(),
         }
     }
@@ -108,6 +108,7 @@ impl Documents {
         let path = fs::canonicalize(raw_path).unwrap_or_else(|_| raw_path.to_path_buf());
         let content = fs::read_to_string(&path).ok()?;
         self.adopt(&path);
+        self.mark_shown(&path, &content);
         Some(markdown::render_document(&content, &path))
     }
 
@@ -129,6 +130,21 @@ impl Documents {
     pub fn known_folder(&self, dir: &str) -> Option<PathBuf> {
         let path = PathBuf::from(dir);
         self.known_folders.contains(&path_key(&path)).then_some(path)
+    }
+
+    /// True if `path` lies inside a folder the user opened.
+    fn in_known_folder(&self, path: &Path) -> bool {
+        let canonical = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        is_inside_any(&path_key(&canonical), self.known_folders.iter())
+    }
+
+    /// A file the page asked for (Files tree, search results). Only files
+    /// inside an opened folder are allowed.
+    pub fn open_from_folder(&mut self, path: &str, page: &Page) {
+        let path = PathBuf::from(path);
+        if path.is_file() && self.in_known_folder(&path) {
+            self.open_paths(&[path], page);
+        }
     }
 
     /// Opens files as tabs; the first folder in the list becomes the file tree.
@@ -183,18 +199,20 @@ impl Documents {
         }
     }
 
-    fn mark_self_save(&mut self, path: &Path) {
-        self.last_self_saves.insert(path_key(path), Instant::now());
+    fn mark_shown(&mut self, path: &Path, content: &str) {
+        self.shown.insert(path_key(path), markdown::content_hash(content));
     }
 
-    /// Re-renders a file the watcher reported, unless the change was our own save.
-    pub fn reload_changed(&self, path: &Path) -> Option<RenderedDoc> {
-        if let Some(t) = self.last_self_saves.get(&path_key(path))
-            && t.elapsed() < SELF_SAVE_ECHO_WINDOW
-        {
+    /// Re-renders a file the watcher reported, unless its text is what the
+    /// page already shows. Compares content rather than timing, so a real
+    /// edit made right after our own save is never missed.
+    pub fn reload_changed(&mut self, path: &Path) -> Option<RenderedDoc> {
+        let content = fs::read_to_string(path).ok()?;
+        let hash = markdown::content_hash(&content);
+        if self.shown.get(&path_key(path)) == Some(&hash) {
             return None;
         }
-        let content = fs::read_to_string(path).ok()?;
+        self.shown.insert(path_key(path), hash);
         Some(markdown::render_document(&content, path))
     }
 
@@ -213,7 +231,7 @@ impl Documents {
             ));
         }
         save::save_in_place(&target, content, base_hash, force)?;
-        self.mark_self_save(&target);
+        self.mark_shown(&target, content);
         Ok(markdown::render_document(content, &target))
     }
 
@@ -222,7 +240,7 @@ impl Documents {
         let canonical = fs::canonicalize(new_path).unwrap_or_else(|_| new_path.to_path_buf());
         save::write_atomic(&canonical, content).map_err(|e| e.to_string())?;
         self.adopt(&canonical);
-        self.mark_self_save(&canonical);
+        self.mark_shown(&canonical, content);
         self.recent.record(&canonical, RecentKind::File);
         Ok(markdown::render_document(content, &canonical))
     }
@@ -283,6 +301,16 @@ impl Documents {
     }
 }
 
+/// True if the file key lies strictly inside one of the folder keys
+/// (`C:\docs\a.md` is inside `C:\docs`, `C:\docs2\a.md` is not).
+fn is_inside_any<'a>(file_key: &str, folder_keys: impl IntoIterator<Item = &'a String>) -> bool {
+    folder_keys.into_iter().any(|root| {
+        file_key
+            .strip_prefix(root.as_str())
+            .is_some_and(|rest| rest.starts_with(['/', std::path::MAIN_SEPARATOR]))
+    })
+}
+
 /// Resolves a link clicked inside a document (`other.md#part`, `../docs/`,
 /// `C:/abs/file.md`) to a filesystem path, relative to that document.
 pub fn resolve_link(current_path: &str, href: &str) -> Option<PathBuf> {
@@ -312,6 +340,17 @@ mod tests {
         assert_eq!(got, expected);
         assert!(resolve_link(base, "#only-anchor").is_none());
         assert!(resolve_link(base, "  ").is_none());
+    }
+
+    #[test]
+    fn only_files_strictly_inside_opened_folders_count() {
+        let sep = std::path::MAIN_SEPARATOR;
+        let roots = [format!("c:{sep}docs")];
+        assert!(is_inside_any(&format!("c:{sep}docs{sep}a.md"), &roots));
+        assert!(is_inside_any(&format!("c:{sep}docs{sep}sub{sep}b.md"), &roots));
+        assert!(!is_inside_any(&format!("c:{sep}docs2{sep}a.md"), &roots));
+        assert!(!is_inside_any(&format!("c:{sep}other.md"), &roots));
+        assert!(!is_inside_any(&format!("c:{sep}docs"), &roots));
     }
 
     #[test]

@@ -10,8 +10,10 @@ use crate::{UserEvent, html_export::HtmlExport, printing::PrintOptions};
 pub fn pick_files(proxy: EventLoopProxy<UserEvent>) {
     std::thread::spawn(move || {
         let picked = rfd::FileDialog::new()
-            .set_title("Open Markdown or Mermaid File")
+            .set_title("Open Markdown, Mermaid or JSON File")
+            .add_filter("Supported Files", &["md", "markdown", "mmd", "mermaid", "txt", "json"])
             .add_filter("Markdown & Mermaid", &["md", "markdown", "mmd", "mermaid", "txt"])
+            .add_filter("JSON", &["json"])
             .add_filter("All Files", &["*"])
             .pick_files();
 
@@ -37,6 +39,7 @@ pub fn save_as(proxy: EventLoopProxy<UserEvent>, old_path: String, content: Stri
         if let Some(new_path) = rfd::FileDialog::new()
             .set_title("Save Markdown File")
             .add_filter("Markdown & Mermaid", &["md", "markdown", "mmd", "mermaid"])
+            .add_filter("JSON", &["json"])
             .set_file_name("Untitled.md")
             .save_file()
         {

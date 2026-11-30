@@ -2,6 +2,7 @@
 
 mod app_window;
 mod bridge;
+mod browser_ui;
 mod dialogs;
 mod documents;
 mod dwm;
@@ -340,9 +341,7 @@ impl App {
         let page = Page(wv);
         match msg {
             IpcMessage::OpenRecent { path } => self.docs.open_recent(&path, &page),
-            IpcMessage::OpenFilePath { path } => {
-                self.docs.open_paths(&[PathBuf::from(path)], &page);
-            }
+            IpcMessage::OpenFilePath { path } => self.docs.open_from_folder(&path, &page),
             IpcMessage::RefreshFolder { path } => {
                 if let Some(dir) = self.docs.known_folder(&path)
                     && let Some(tree) = folder::scan_folder(&dir)
@@ -447,7 +446,8 @@ impl App {
         let drop_proxy = self.proxy.clone();
         let title_proxy = self.proxy.clone();
 
-        let built = WebViewBuilder::new_with_web_context(&mut self.web_context)
+        let builder = browser_ui::configure(WebViewBuilder::new_with_web_context(&mut self.web_context));
+        let built = builder
             .with_visible(true)
             // Starts 1×1 behind the native splash; resized when revealed.
             .with_bounds(wry::Rect {
@@ -484,6 +484,7 @@ impl App {
             .build_as_child(&self.window)
             .expect("failed to build WebView2");
 
+        browser_ui::trim_context_menu(&built);
         self.webview = Some(built);
     }
 }

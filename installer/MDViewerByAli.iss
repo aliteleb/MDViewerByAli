@@ -28,6 +28,7 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Tasks]
 Name: "associate_md"; Description: "Associate .md, .markdown, .mmd, .mermaid files (Open With & File Icons)"; GroupDescription: "File Associations:"
+Name: "openwith_json"; Description: "Add {#MyAppName} to ""Open with"" for .json files (does not change your default JSON app)"; GroupDescription: "File Associations:"
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 
 [Files]
@@ -51,6 +52,15 @@ Root: HKCU; Subkey: "Software\Classes\MDViewerByAli.Mermaid"; ValueType: string;
 Root: HKCU; Subkey: "Software\Classes\MDViewerByAli.Mermaid\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: """{app}\{#MyAppExeName}"",1"; Tasks: associate_md
 Root: HKCU; Subkey: "Software\Classes\MDViewerByAli.Mermaid\shell\open"; ValueType: string; ValueName: "FriendlyAppName"; ValueData: "{#MyAppName}"; Tasks: associate_md
 Root: HKCU; Subkey: "Software\Classes\MDViewerByAli.Mermaid\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#MyAppExeName}"" ""%1"""; Tasks: associate_md
+
+; ProgID: JSON Document (Open With only; the default .json app is left unchanged)
+Root: HKCU; Subkey: "Software\Classes\MDViewerByAli.Json"; ValueType: string; ValueName: ""; ValueData: "JSON Document"; Flags: uninsdeletekey; Tasks: openwith_json
+Root: HKCU; Subkey: "Software\Classes\MDViewerByAli.Json"; ValueType: string; ValueName: "FriendlyTypeName"; ValueData: "JSON Document"; Tasks: openwith_json
+Root: HKCU; Subkey: "Software\Classes\MDViewerByAli.Json\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: """{app}\{#MyAppExeName}"",0"; Tasks: openwith_json
+Root: HKCU; Subkey: "Software\Classes\MDViewerByAli.Json\shell\open"; ValueType: string; ValueName: "FriendlyAppName"; ValueData: "{#MyAppName}"; Tasks: openwith_json
+Root: HKCU; Subkey: "Software\Classes\MDViewerByAli.Json\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#MyAppExeName}"" ""%1"""; Tasks: openwith_json
+Root: HKCU; Subkey: "Software\Classes\.json\OpenWithProgids"; ValueType: string; ValueName: "MDViewerByAli.Json"; ValueData: ""; Flags: uninsdeletevalue; Tasks: openwith_json
+Root: HKCU; Subkey: "Software\Classes\Applications\{#MyAppExeName}\SupportedTypes"; ValueType: string; ValueName: ".json"; ValueData: ""; Tasks: openwith_json
 
 ; Application Registration (uses app icon index 0 = icon.ico)
 Root: HKCU; Subkey: "Software\Classes\Applications\{#MyAppExeName}"; ValueType: string; ValueName: "FriendlyAppName"; ValueData: "{#MyAppName}"; Flags: uninsdeletekey; Tasks: associate_md

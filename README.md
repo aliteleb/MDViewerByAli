@@ -1,6 +1,6 @@
 # MDViewerByAli
 
-A fast, 100% offline Windows desktop **Markdown**, **KaTeX Math**, and **Mermaid** viewer built with Rust (`tao` + `wry` WebView2 + `pulldown-cmark`). Ships as a single standalone `.exe` with zero runtime dependencies.
+A fast, 100% offline Windows desktop **Markdown**, **KaTeX Math**, **Mermaid** and **JSON** viewer built with Rust (`tao` + `wry` WebView2 + `pulldown-cmark`). Ships as a single standalone `.exe` with zero runtime dependencies.
 
 ## Key Features
 
@@ -10,6 +10,7 @@ A fast, 100% offline Windows desktop **Markdown**, **KaTeX Math**, and **Mermaid
 - **Multi-Tab Workspace & Session Restore** — Unlimited tabs with horizontal scrolling, scroll position memory, window size/maximized state persistence, and clean empty-tab start.
 - **File Tree & Outline Sidebar** — Toggleable sidebar switching between **Outline** (interactive ToC with scroll sync) and **Files** (`Ctrl+Shift+O` folder browser with live filter, collapsible directories, and drag-and-drop folders).
 - **Folder-Wide Search (`Ctrl+Shift+F`)** — Search every Markdown file in the open folder from the sidebar, with results grouped by file and matches shown in context. Arabic-aware: ignores diacritics (tashkeel) and tatweel, and treats أ/إ/آ/ا, ى/ي and ة/ه alike. Click a result to open the file at that match.
+- **JSON Viewer** — Open `.json` files as a collapsible, color-coded tree: key order, duplicate keys and big numbers are shown exactly as written; large arrays load in steps; click any item to see and copy its path (`$.users[0].name`) or value; the Outline lists top-level keys; `Ctrl+F` expands collapsed branches to reach matches; invalid JSON shows the exact line and column of the error.
 - **Recent Files & Folders** — The new-tab page lists recently opened files and folders (newest first, missing ones hidden) for one-click reopening; remove single entries or clear the list.
 - **Standalone HTML Export** — Export the rendered document as a single `.html` file that opens anywhere, offline and without JavaScript: math, Mermaid diagrams, code highlighting, the chosen reader font and local images are all embedded.
 - **Rich Markdown & Table UX** — GitHub Alerts/Callouts (`[!NOTE]`, `[!TIP]`, `[!IMPORTANT]`, `[!WARNING]`, `[!CAUTION]`), sticky table headers (`position: sticky`), bare URL autolinking, internal `#anchor` & relative `.md` link navigation.
