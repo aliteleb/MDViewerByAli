@@ -93,11 +93,14 @@ Root: HKCU; Subkey: "Software\Classes\.mermaid\OpenWithProgids"; ValueType: stri
 
 ; Windows Default Apps Capabilities
 Root: HKCU; Subkey: "Software\MDViewerByAli\Capabilities"; ValueType: string; ValueName: "ApplicationName"; ValueData: "{#MyAppName}"; Flags: uninsdeletekey; Tasks: associate_md
-Root: HKCU; Subkey: "Software\MDViewerByAli\Capabilities"; ValueType: string; ValueName: "ApplicationDescription"; ValueData: "Offline Markdown & Mermaid Viewer"; Tasks: associate_md
+Root: HKCU; Subkey: "Software\MDViewerByAli\Capabilities"; ValueType: string; ValueName: "ApplicationDescription"; ValueData: "Offline Markdown, Mermaid & JSON Viewer"; Tasks: associate_md
 Root: HKCU; Subkey: "Software\MDViewerByAli\Capabilities\FileAssociations"; ValueType: string; ValueName: ".md"; ValueData: "MDViewerByAli.Markdown"; Tasks: associate_md
 Root: HKCU; Subkey: "Software\MDViewerByAli\Capabilities\FileAssociations"; ValueType: string; ValueName: ".markdown"; ValueData: "MDViewerByAli.Markdown"; Tasks: associate_md
 Root: HKCU; Subkey: "Software\MDViewerByAli\Capabilities\FileAssociations"; ValueType: string; ValueName: ".mmd"; ValueData: "MDViewerByAli.Mermaid"; Tasks: associate_md
 Root: HKCU; Subkey: "Software\MDViewerByAli\Capabilities\FileAssociations"; ValueType: string; ValueName: ".mermaid"; ValueData: "MDViewerByAli.Mermaid"; Tasks: associate_md
+Root: HKCU; Subkey: "Software\MDViewerByAli\Capabilities\FileAssociations"; ValueType: string; ValueName: ".json"; ValueData: "MDViewerByAli.Json"; Tasks: openwith_json
+Root: HKCU; Subkey: "Software\MDViewerByAli\Capabilities"; ValueType: string; ValueName: "ApplicationName"; ValueData: "{#MyAppName}"; Flags: uninsdeletekey; Tasks: openwith_json
+Root: HKCU; Subkey: "Software\RegisteredApplications"; ValueType: string; ValueName: "{#MyAppName}"; ValueData: "Software\MDViewerByAli\Capabilities"; Flags: uninsdeletevalue; Tasks: openwith_json
 Root: HKCU; Subkey: "Software\RegisteredApplications"; ValueType: string; ValueName: "{#MyAppName}"; ValueData: "Software\MDViewerByAli\Capabilities"; Flags: uninsdeletevalue; Tasks: associate_md
 
 [Run]

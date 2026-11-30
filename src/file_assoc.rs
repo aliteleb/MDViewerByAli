@@ -1,6 +1,7 @@
 //! Per-user (HKCU) Windows file association registration so Windows suggests
-//! MDViewerByAli in "Open with" and Default Apps for Markdown & Mermaid files,
-//! and applies our document icon.
+//! MDViewerByAli in "Open with" and Default Apps for Markdown, Mermaid and
+//! JSON files, and applies our document icon. Markdown and Mermaid become the
+//! default; for JSON the app is only offered, the user's default is kept.
 
 use std::path::Path;
 
@@ -35,6 +36,10 @@ mod win {
 
     const PROGID_MARKDOWN: &str = "MDViewerByAli.Markdown";
     const PROGID_MERMAID: &str = "MDViewerByAli.Mermaid";
+    const PROGID_JSON: &str = "MDViewerByAli.Json";
+    /// Embedded icon resources: 0 = app icon, 1 = Markdown document icon.
+    const ICON_APP: u32 = 0;
+    const ICON_DOC: u32 = 1;
     const CAPABILITIES_KEY: &str = r"Software\MDViewerByAli\Capabilities";
     const BACKUP_VALUE: &str = "MDViewerByAli_backup";
 
@@ -175,10 +180,9 @@ mod win {
         }
     }
 
-    fn register_progid(progid: &str, type_label: &str, exe: &str) -> Result<(), String> {
+    fn register_progid(progid: &str, type_label: &str, exe: &str, icon: u32) -> Result<(), String> {
         let base = format!(r"Software\Classes\{progid}");
-        // Icon index 1 is embedded resource `2 ICON "md-doc.ico"`
-        let doc_icon = format!("\"{exe}\",1");
+        let doc_icon = format!("\"{exe}\",{icon}");
         let cmd = format!("\"{exe}\" \"%1\"");
 
         set_sz(&base, None, type_label)?;
@@ -198,8 +202,9 @@ mod win {
         let app_icon = format!("\"{exe}\",0");
         let cmd = format!("\"{exe}\" \"%1\"");
 
-        register_progid(PROGID_MARKDOWN, "Markdown Document", &exe)?;
-        register_progid(PROGID_MERMAID, "Mermaid Diagram", &exe)?;
+        register_progid(PROGID_MARKDOWN, "Markdown Document", &exe, ICON_DOC)?;
+        register_progid(PROGID_MERMAID, "Mermaid Diagram", &exe, ICON_DOC)?;
+        register_progid(PROGID_JSON, "JSON Document", &exe, ICON_APP)?;
 
         set_sz(&app_key, Some("FriendlyAppName"), "MDViewerByAli")?;
         set_sz(&format!(r"{app_key}\DefaultIcon"), None, &app_icon)?;
@@ -240,11 +245,20 @@ mod win {
             )?;
         }
 
+        // JSON: offered in "Open with" and Default Apps, never made the default.
+        set_sz(&format!(r"{app_key}\SupportedTypes"), Some(".json"), "")?;
+        set_sz(r"Software\Classes\.json\OpenWithProgids", Some(PROGID_JSON), "")?;
+        set_sz(
+            &format!(r"{CAPABILITIES_KEY}\FileAssociations"),
+            Some(".json"),
+            PROGID_JSON,
+        )?;
+
         set_sz(CAPABILITIES_KEY, Some("ApplicationName"), "MDViewerByAli")?;
         set_sz(
             CAPABILITIES_KEY,
             Some("ApplicationDescription"),
-            "Offline Markdown & Mermaid Viewer",
+            "Offline Markdown, Mermaid & JSON Viewer",
         )?;
         set_sz(
             r"Software\RegisteredApplications",
@@ -261,6 +275,8 @@ mod win {
     pub fn unregister() -> Result<(), String> {
         delete_tree(&format!(r"Software\Classes\{PROGID_MARKDOWN}"));
         delete_tree(&format!(r"Software\Classes\{PROGID_MERMAID}"));
+        delete_tree(&format!(r"Software\Classes\{PROGID_JSON}"));
+        delete_value(r"Software\Classes\.json\OpenWithProgids", Some(PROGID_JSON));
 
         if let Ok(current) = std::env::current_exe() {
             let exe_name = super::exe_filename(&current);
@@ -297,6 +313,84 @@ mod win {
             SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, None, None);
         }
         Ok(())
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use windows::Win32::System::Registry::{KEY_ALL_ACCESS, RegOverridePredefKey};
+
+        /// Runs `f` with HKEY_CURRENT_USER redirected (for this process only)
+        /// to a scratch key, so the real user registry is never touched.
+        fn with_scratch_hkcu(f: impl FnOnce()) {
+            let scratch = format!(r"Software\MDViewerByAli-test-{}", std::process::id());
+            let scratch_w = to_wide_null(&scratch);
+            let mut hkey = HKEY::default();
+            let created = unsafe {
+                RegCreateKeyExW(
+                    HKEY_CURRENT_USER,
+                    PCWSTR(scratch_w.as_ptr()),
+                    None,
+                    PCWSTR::null(),
+                    REG_OPTION_NON_VOLATILE,
+                    KEY_ALL_ACCESS,
+                    None,
+                    &mut hkey,
+                    None,
+                )
+            };
+            assert_eq!(created, ERROR_SUCCESS);
+            assert_eq!(unsafe { RegOverridePredefKey(HKEY_CURRENT_USER, Some(hkey)) }, ERROR_SUCCESS);
+            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));
+            unsafe {
+                RegOverridePredefKey(HKEY_CURRENT_USER, None);
+                let _ = RegCloseKey(hkey);
+                let _ = RegDeleteTreeW(HKEY_CURRENT_USER, PCWSTR(scratch_w.as_ptr()));
+                let parent_w = to_wide_null("Software");
+                let mut parent = HKEY::default();
+                if RegOpenKeyExW(HKEY_CURRENT_USER, PCWSTR(parent_w.as_ptr()), None, KEY_WRITE, &mut parent)
+                    == ERROR_SUCCESS
+                {
+                    let name_w = to_wide_null(&format!("MDViewerByAli-test-{}", std::process::id()));
+                    let _ = windows::Win32::System::Registry::RegDeleteKeyW(parent, PCWSTR(name_w.as_ptr()));
+                    let _ = RegCloseKey(parent);
+                }
+            }
+            if let Err(panic) = outcome {
+                std::panic::resume_unwind(panic);
+            }
+        }
+
+        #[test]
+        fn offers_json_in_open_with_and_default_apps_without_taking_the_default() {
+            with_scratch_hkcu(|| {
+                // Someone else (e.g. VS Code) owns .json.
+                set_sz(r"Software\Classes\.json", None, "VSCode.json").unwrap();
+                register_current_exe().unwrap();
+
+                assert_eq!(read_sz(r"Software\Classes\.json", None).as_deref(), Some("VSCode.json"));
+                assert!(read_sz(r"Software\Classes\.json\OpenWithProgids", Some(PROGID_JSON)).is_some());
+                assert_eq!(
+                    read_sz(&format!(r"{CAPABILITIES_KEY}\FileAssociations"), Some(".json")).as_deref(),
+                    Some(PROGID_JSON)
+                );
+                assert_eq!(
+                    read_sz(r"Software\RegisteredApplications", Some("MDViewerByAli")).as_deref(),
+                    Some(CAPABILITIES_KEY)
+                );
+                assert_eq!(
+                    read_sz(&format!(r"Software\Classes\{PROGID_JSON}"), Some("FriendlyTypeName")).as_deref(),
+                    Some("JSON Document")
+                );
+                // Markdown still becomes the default.
+                assert_eq!(read_sz(r"Software\Classes\.md", None).as_deref(), Some(PROGID_MARKDOWN));
+
+                unregister().unwrap();
+                assert!(read_sz(r"Software\Classes\.json\OpenWithProgids", Some(PROGID_JSON)).is_none());
+                assert_eq!(read_sz(r"Software\Classes\.json", None).as_deref(), Some("VSCode.json"));
+                assert!(read_sz(&format!(r"Software\Classes\{PROGID_JSON}"), None).is_none());
+            });
+        }
     }
 }
 
