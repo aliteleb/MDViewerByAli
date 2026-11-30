@@ -5,7 +5,9 @@
 use serde::Serialize;
 use wry::WebView;
 
-use crate::{folder::FolderTree, markdown::RenderedDoc, printing::PrintersInfo};
+use crate::{
+    folder::FolderTree, markdown::RenderedDoc, printing::PrintersInfo, search::SearchResults,
+};
 
 pub struct Page<'a>(pub &'a WebView);
 
@@ -51,6 +53,10 @@ impl Page<'_> {
 
     pub fn drag_hover(&self, active: bool) {
         self.call("__MDV_DRAG__", &[&active]);
+    }
+
+    pub fn search_results(&self, results: &SearchResults) {
+        self.call("__MDV_SEARCH_RESULTS__", &[results]);
     }
 
     pub fn set_printers(&self, info: &PrintersInfo) {

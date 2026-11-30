@@ -9,6 +9,11 @@
   const tocSidebar = document.getElementById('toc-sidebar');
   const tabOutline = document.getElementById('tab-outline');
   const tabFiles = document.getElementById('tab-files');
+  const tabSearch = document.getElementById('tab-search');
+  const searchPanel = document.getElementById('search-panel');
+  const searchInput = document.getElementById('search-input');
+  const searchStatus = document.getElementById('search-status');
+  const searchResults = document.getElementById('search-results');
   const tocNav = document.getElementById('toc-nav');
   const filesPanel = document.getElementById('files-panel');
   const filesFolderName = document.getElementById('files-folder-name');
@@ -676,25 +681,29 @@
     const isDoc = Boolean(tab && tab.kind === 'doc' && tab.doc);
     const showSidebar =
       state.tocVisible &&
-      ((isDoc && (!tab.doc.is_mermaid || state.sidebarTab === 'files')) || Boolean(state.folder));
+      ((isDoc && (!tab.doc.is_mermaid || state.sidebarTab !== 'outline')) || Boolean(state.folder));
 
     tocSidebar.classList.toggle('hidden', !showSidebar);
     btnToc.classList.toggle('active', state.tocVisible);
 
-    const isFiles = state.sidebarTab === 'files';
-    tabOutline.classList.toggle('active', !isFiles);
-    tabOutline.setAttribute('aria-selected', String(!isFiles));
-    tabFiles.classList.toggle('active', isFiles);
-    tabFiles.setAttribute('aria-selected', String(isFiles));
+    const mode = state.sidebarTab;
+    for (const [btn, name] of [[tabOutline, 'outline'], [tabFiles, 'files'], [tabSearch, 'search']]) {
+      btn.classList.toggle('active', mode === name);
+      btn.setAttribute('aria-selected', String(mode === name));
+    }
 
-    tocNav.classList.toggle('hidden', isFiles);
-    filesPanel.classList.toggle('hidden', !isFiles);
+    tocNav.classList.toggle('hidden', mode !== 'outline');
+    filesPanel.classList.toggle('hidden', mode !== 'files');
+    searchPanel.classList.toggle('hidden', mode !== 'search');
     docMeta.classList.toggle('hidden', !isDoc);
   }
 
+  const SIDEBAR_MODES = ['outline', 'files', 'search'];
+
   function setSidebarTab(mode, persist = true) {
-    state.sidebarTab = mode === 'files' ? 'files' : 'outline';
+    state.sidebarTab = SIDEBAR_MODES.includes(mode) ? mode : 'outline';
     updateSidebarVisibility();
+    if (state.sidebarTab === 'search') renderSearchPanel();
     if (persist) saveSessionNow();
   }
 
@@ -938,7 +947,7 @@
     try {
       applyTheme(payload.dark !== false, false);
       state.tocVisible = payload.toc_visible !== false;
-      state.sidebarTab = payload.sidebar_tab === 'files' ? 'files' : 'outline';
+      state.sidebarTab = SIDEBAR_MODES.includes(payload.sidebar_tab) ? payload.sidebar_tab : 'outline';
       state.folder = payload.folder || null;
       applyZoom(payload.zoom || 100, false);
       applyWideMode(Boolean(payload.wide_mode), false);
@@ -989,10 +998,16 @@
     if (!tree || tree.root_path !== prevRoot) {
       state.collapsedDirs.clear();
     }
+    const sameRoot = Boolean(tree) && tree.root_path === prevRoot;
     state.folder = tree || null;
     state.tocVisible = true;
-    state.sidebarTab = 'files';
+    if (state.sidebarTab !== 'search' || !tree) state.sidebarTab = 'files';
     renderFileTree();
+    if (sameRoot) {
+      if (searchInput.value.trim()) startFolderSearch(); // refresh results
+    } else {
+      resetFolderSearch();
+    }
     updateSidebarVisibility();
     saveSessionNow();
   };
@@ -1073,7 +1088,12 @@
       updateActiveToc();
     });
 
-    if (!findBar.classList.contains('hidden') && findInput.value.trim()) {
+    if (state.pendingFind && state.pendingFind.path.toLowerCase() === doc.path.toLowerCase()) {
+      const { query, occurrence } = state.pendingFind;
+      state.pendingFind = null;
+      // After the scroll restore above and async math/diagram layout.
+      setTimeout(() => showFindResult(query, occurrence), 120);
+    } else if (!findBar.classList.contains('hidden') && findInput.value.trim()) {
       runFind(findInput.value);
     }
   }
@@ -1649,6 +1669,196 @@
     }
   }
 
+  // ── Search Text Folding (shared by Ctrl+F and folder search) ───
+  // Case-insensitive and Arabic-aware, mirroring search.rs: tashkeel and
+  // tatweel are ignored, أ إ آ ٱ → ا, ى → ي, ة → ه.
+  const ARABIC_FOLD = { 'أ': 'ا', 'إ': 'ا', 'آ': 'ا', 'ٱ': 'ا', 'ى': 'ي', 'ة': 'ه' };
+  const IGNORED_MARKS = /[ً-ٰٟـۖ-ۭ]/;
+
+  /** Returns the folded text and, per folded char, its index in `text`. */
+  function foldForSearch(text) {
+    let folded = '';
+    const map = [];
+    for (let i = 0; i < text.length; i++) {
+      const ch = text[i];
+      if (IGNORED_MARKS.test(ch)) continue;
+      let f = ARABIC_FOLD[ch];
+      if (!f) {
+        const lower = ch.toLowerCase();
+        f = lower.length === 1 ? lower : ch;
+      }
+      folded += f;
+      map.push(i);
+    }
+    return { folded, map };
+  }
+
+  // ── Folder Search (Ctrl+Shift+F) ───────────────────────────────
+  const search = { id: 0, timer: null, results: null, collapsed: new Set() };
+
+  function openSearchPanel() {
+    state.tocVisible = true;
+    setSidebarTab('search');
+    searchInput.focus();
+    searchInput.select();
+  }
+
+  function resetFolderSearch() {
+    search.id++;
+    search.results = null;
+    search.collapsed.clear();
+    renderSearchPanel();
+  }
+
+  function startFolderSearch() {
+    clearTimeout(search.timer);
+    const query = searchInput.value.trim();
+    search.id++;
+    if (!state.folder || foldForSearch(query).folded.length < 2) {
+      search.results = null;
+      renderSearchPanel();
+      return;
+    }
+    searchStatus.textContent = 'Searching…';
+    postIpc({ type: 'search_folder', id: search.id, root: state.folder.root_path, query });
+  }
+
+  window.__MDV_SEARCH_RESULTS__ = function (results) {
+    if (!results || results.id !== search.id) return; // a newer search is running
+    search.results = results;
+    search.collapsed.clear();
+    renderSearchPanel();
+  };
+
+  function renderSearchPanel() {
+    searchResults.replaceChildren();
+    const query = searchInput.value.trim();
+
+    if (!state.folder) {
+      searchStatus.textContent = '';
+      const empty = document.createElement('div');
+      empty.className = 'tree-empty';
+      const p = document.createElement('span');
+      p.textContent = 'Open a folder to search all of its Markdown files.';
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'btn-secondary';
+      btn.textContent = 'Open Folder';
+      btn.addEventListener('click', () => postIpc({ type: 'open_folder_dialog' }));
+      empty.append(p, btn);
+      searchResults.appendChild(empty);
+      return;
+    }
+
+    const r = search.results;
+    if (!query || foldForSearch(query).folded.length < 2) {
+      searchStatus.textContent = query ? 'Type at least 2 characters' : `Search in ${state.folder.root_name}`;
+      return;
+    }
+    if (!r || r.query !== query) return; // results for this text are on their way
+
+    const fileWord = (n) => (n === 1 ? 'file' : 'files');
+    searchStatus.textContent = r.total_hits
+      ? `${r.total_hits} result${r.total_hits === 1 ? '' : 's'} in ${r.files.length} ${fileWord(r.files.length)}`
+        + (r.truncated ? ' (showing the first ones)' : '')
+      : `No results in ${r.files_searched} ${fileWord(r.files_searched)}`;
+
+    for (const file of r.files) {
+      const group = document.createElement('div');
+      group.className = 'search-file';
+      group.classList.toggle('collapsed', search.collapsed.has(file.path));
+
+      const head = document.createElement('button');
+      head.type = 'button';
+      head.className = 'search-file-row';
+      head.title = file.path;
+      const name = document.createElement('span');
+      name.className = 'search-file-name';
+      name.textContent = file.name;
+      const dir = document.createElement('span');
+      dir.className = 'search-file-dir';
+      dir.textContent = file.rel_dir;
+      const count = document.createElement('span');
+      count.className = 'search-count';
+      count.textContent = String(file.hit_count);
+      head.append(name, dir, count);
+      head.addEventListener('click', () => {
+        const collapsed = group.classList.toggle('collapsed');
+        if (collapsed) search.collapsed.add(file.path);
+        else search.collapsed.delete(file.path);
+      });
+
+      const hits = document.createElement('div');
+      hits.className = 'search-hits';
+      for (const hit of file.hits) {
+        const row = document.createElement('button');
+        row.type = 'button';
+        row.className = 'search-hit';
+        const line = document.createElement('span');
+        line.className = 'search-hit-line';
+        line.textContent = String(hit.line);
+        const text = document.createElement('span');
+        text.className = 'search-hit-text';
+        text.dir = 'auto';
+        const mark = document.createElement('mark');
+        mark.textContent = hit.matched;
+        text.append(document.createTextNode(hit.before), mark, document.createTextNode(hit.after));
+        row.append(line, text);
+        row.addEventListener('click', () => openSearchHit(file.path, r.query, hit.occurrence));
+        hits.appendChild(row);
+      }
+      if (file.hit_count > file.hits.length) {
+        const more = document.createElement('div');
+        more.className = 'search-more';
+        more.textContent = `+${file.hit_count - file.hits.length} more in this file`;
+        hits.appendChild(more);
+      }
+      group.append(head, hits);
+      searchResults.appendChild(group);
+    }
+  }
+
+  /** Opens (or switches to) the file and highlights the chosen match. */
+  function openSearchHit(path, query, occurrence) {
+    const key = (p) => p.toLowerCase();
+    const open = state.tabs.find((t) => t.kind === 'doc' && t.doc && key(t.doc.path) === key(path));
+    if (open) {
+      if (open.id === state.activeTabId) {
+        showFindResult(query, occurrence);
+      } else {
+        state.pendingFind = { path: open.doc.path, query, occurrence };
+        activateTab(open.id);
+      }
+      return;
+    }
+    state.pendingFind = { path, query, occurrence };
+    postIpc({ type: 'open_file_path', path });
+  }
+
+  /** Runs Ctrl+F for `query` and jumps to its n-th match (or the last one). */
+  function showFindResult(query, occurrence) {
+    findInput.value = query;
+    openFindBar();
+    runFind(query);
+    if (state.hits.length > 0) {
+      jumpToHit(Math.min(occurrence, state.hits.length - 1));
+    }
+  }
+
+  searchInput.addEventListener('input', () => {
+    clearTimeout(search.timer);
+    search.timer = setTimeout(startFolderSearch, 250);
+  });
+  searchInput.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      startFolderSearch();
+    } else if (e.key === 'Escape') {
+      searchInput.value = '';
+      resetFolderSearch();
+    }
+  });
+
   // ── In-Document Search (Ctrl+F) ────────────────────────────────
   function clearFindHighlights() {
     mdBody.querySelectorAll('mark.mdv-hit').forEach((mark) => {
@@ -1666,7 +1876,8 @@
     const q = query.trim();
     if (!q) return;
 
-    const lowerQ = q.toLowerCase();
+    const needle = foldForSearch(q).folded;
+    if (!needle) return;
     const walker = document.createTreeWalker(mdBody, NodeFilter.SHOW_TEXT, {
       acceptNode(node) {
         if (!node.nodeValue || !node.nodeValue.trim()) return NodeFilter.FILTER_REJECT;
@@ -1685,23 +1896,28 @@
 
     for (const node of textNodes) {
       const text = node.nodeValue;
-      const lower = text.toLowerCase();
-      let idx = lower.indexOf(lowerQ);
+      const { folded, map } = foldForSearch(text);
+      let idx = folded.indexOf(needle);
       if (idx === -1) continue;
 
       const frag = document.createDocumentFragment();
       let lastIdx = 0;
       while (idx !== -1) {
-        if (idx > lastIdx) {
-          frag.appendChild(document.createTextNode(text.slice(lastIdx, idx)));
+        // Map the folded match back to the original text, keeping any
+        // diacritics that trail its last letter.
+        const start = map[idx];
+        const endFolded = idx + needle.length;
+        const end = endFolded < map.length ? map[endFolded] : text.length;
+        if (start > lastIdx) {
+          frag.appendChild(document.createTextNode(text.slice(lastIdx, start)));
         }
         const mark = document.createElement('mark');
         mark.className = 'mdv-hit';
-        mark.textContent = text.slice(idx, idx + q.length);
+        mark.textContent = text.slice(start, end);
         frag.appendChild(mark);
         state.hits.push(mark);
-        lastIdx = idx + q.length;
-        idx = lower.indexOf(lowerQ, lastIdx);
+        lastIdx = end;
+        idx = folded.indexOf(needle, endFolded);
       }
       if (lastIdx < text.length) {
         frag.appendChild(document.createTextNode(text.slice(lastIdx)));
@@ -1844,6 +2060,10 @@
   filesFilter.addEventListener('input', () => renderFileTree());
   tabOutline.addEventListener('click', () => setSidebarTab('outline'));
   tabFiles.addEventListener('click', () => setSidebarTab('files'));
+  tabSearch.addEventListener('click', () => {
+    setSidebarTab('search');
+    searchInput.focus();
+  });
 
   btnToc.addEventListener('click', () => {
     state.tocVisible = !state.tocVisible;
@@ -2102,6 +2322,9 @@
     if (k === 't') {
       e.preventDefault();
       createNewTab();
+    } else if (k === 'f' && e.shiftKey) {
+      e.preventDefault();
+      openSearchPanel();
     } else if (k === 'o' && e.shiftKey) {
       e.preventDefault();
       postIpc({ type: 'open_folder_dialog' });

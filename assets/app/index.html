@@ -194,6 +194,14 @@
             </svg>
             <span>Files</span>
           </button>
+          <button id="tab-search" class="sidebar-tab-btn" type="button" role="tab" aria-selected="false"
+            title="Search in Folder (Ctrl+Shift+F)">
+            <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <circle cx="7" cy="7" r="4.3" stroke="currentColor" stroke-width="1.6"/>
+              <path d="m10.3 10.3 3.2 3.2" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+            </svg>
+            <span>Search</span>
+          </button>
         </div>
 
         <nav id="toc-nav" aria-label="Table of Contents"></nav>
@@ -221,6 +229,15 @@
             <input id="files-filter" type="text" placeholder="Filter files..." autocomplete="off" spellcheck="false" />
           </div>
           <div id="files-tree"></div>
+        </div>
+
+        <div id="search-panel" class="hidden">
+          <div id="search-input-wrap">
+            <input id="search-input" type="search" placeholder="Search in folder..." autocomplete="off"
+              spellcheck="false" dir="auto" />
+          </div>
+          <div id="search-status" aria-live="polite"></div>
+          <div id="search-results"></div>
         </div>
 
         <div id="doc-meta" class="hidden">

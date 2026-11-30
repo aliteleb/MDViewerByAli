@@ -56,6 +56,12 @@ pub enum IpcMessage {
     SaveSession {
         session: SessionState,
     },
+    /// Full-text search in the open folder; `id` is echoed in the results.
+    SearchFolder {
+        id: u64,
+        root: String,
+        query: String,
+    },
 }
 
 impl IpcMessage {

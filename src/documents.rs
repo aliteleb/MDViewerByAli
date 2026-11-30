@@ -35,6 +35,8 @@ pub struct Documents {
     allowed_dirs: AllowedDirs,
     /// path_key of every file opened by the user or saved through a dialog.
     known: HashSet<String>,
+    /// path_key of every folder opened by the user (searchable, refreshable).
+    known_folders: HashSet<String>,
     watcher: Option<FileWatcher>,
     last_self_saves: HashMap<String, Instant>,
 }
@@ -70,6 +72,7 @@ impl Documents {
         Self {
             allowed_dirs: Arc::new(Mutex::new(HashSet::new())),
             known: HashSet::new(),
+            known_folders: HashSet::new(),
             watcher: FileWatcher::new(proxy).ok(),
             last_self_saves: HashMap::new(),
         }
@@ -105,12 +108,25 @@ impl Documents {
         Some(markdown::render_document(&content, &path))
     }
 
+    /// Scans a folder the user chose to open and remembers it as theirs.
+    pub fn open_folder(&mut self, dir: &Path) -> Option<folder::FolderTree> {
+        let tree = folder::scan_folder(dir)?;
+        self.known_folders.insert(path_key(Path::new(&tree.root_path)));
+        Some(tree)
+    }
+
+    /// The page may only refresh or search folders the user opened.
+    pub fn known_folder(&self, dir: &str) -> Option<PathBuf> {
+        let path = PathBuf::from(dir);
+        self.known_folders.contains(&path_key(&path)).then_some(path)
+    }
+
     /// Opens files as tabs; the first folder in the list becomes the file tree.
     pub fn open_paths(&mut self, paths: &[PathBuf], page: &Page) {
         let mut folder_sent = false;
         for raw_path in paths {
             if raw_path.is_dir() {
-                if !folder_sent && let Some(tree) = folder::scan_folder(raw_path) {
+                if !folder_sent && let Some(tree) = self.open_folder(raw_path) {
                     page.set_folder(&tree);
                     folder_sent = true;
                 }
@@ -207,7 +223,7 @@ impl Documents {
         let folder = saved
             .open_folder
             .as_deref()
-            .and_then(|p| folder::scan_folder(Path::new(p)));
+            .and_then(|p| self.open_folder(Path::new(p)));
 
         RestoredPayload {
             tabs,

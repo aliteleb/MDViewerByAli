@@ -9,6 +9,7 @@ A fast, 100% offline Windows desktop **Markdown**, **KaTeX Math**, and **Mermaid
 - **Native BiDi & Arabic Support** — Per-block `dir="auto"` and `unicode-bidi: plaintext` so Arabic, English, and mixed RTL/LTR documents read naturally.
 - **Multi-Tab Workspace & Session Restore** — Unlimited tabs with horizontal scrolling, scroll position memory, window size/maximized state persistence, and clean empty-tab start.
 - **File Tree & Outline Sidebar** — Toggleable sidebar switching between **Outline** (interactive ToC with scroll sync) and **Files** (`Ctrl+Shift+O` folder browser with live filter, collapsible directories, and drag-and-drop folders).
+- **Folder-Wide Search (`Ctrl+Shift+F`)** — Search every Markdown file in the open folder from the sidebar, with results grouped by file and matches shown in context. Arabic-aware: ignores diacritics (tashkeel) and tatweel, and treats أ/إ/آ/ا, ى/ي and ة/ه alike. Click a result to open the file at that match.
 - **Rich Markdown & Table UX** — GitHub Alerts/Callouts (`[!NOTE]`, `[!TIP]`, `[!IMPORTANT]`, `[!WARNING]`, `[!CAUTION]`), sticky table headers (`position: sticky`), bare URL autolinking, internal `#anchor` & relative `.md` link navigation.
 - **Interactive Zoom Lightbox** — Click any Mermaid diagram or image to open a full-screen pan/zoom lightbox.
 - **Live Reload, Print & PDF Studio (`Ctrl+P` / `Ctrl+Shift+P`)** — Automatic reload on external file edits (`notify`), Dark/Light themes with Windows DWM titlebar sync, and a branded Print & PDF Export Studio modal with instant paper preview, Dark/Light print appearance, zero browser headers/footers, Windows printer selection, silent printing, direct PDF export, and persistent saved print settings.
@@ -32,6 +33,7 @@ A fast, 100% offline Windows desktop **Markdown**, **KaTeX Math**, and **Mermaid
 | `Ctrl + S` | Save file (when editing) |
 | `Ctrl + U` | Toggle Raw Markdown view |
 | `Ctrl + F` | Find in document |
+| `Ctrl + Shift + F` | Search all files in the open folder |
 | `Ctrl + P` | Print / Export PDF |
 | `Ctrl + Shift + P` | Print / Export PDF (quick PDF mode) |
 | `Ctrl + +` / `Ctrl + -` / `Ctrl + 0` | Zoom in / out / reset |

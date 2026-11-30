@@ -14,6 +14,7 @@ mod katex_assets;
 mod markdown;
 mod printing;
 mod save;
+mod search;
 mod session;
 mod single_instance;
 mod watcher;
@@ -24,7 +25,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::Duration,
 };
@@ -68,6 +69,7 @@ pub enum UserEvent {
     FileChanged(PathBuf),
     DragHover(bool),
     TitleChanged(String),
+    SearchDone(search::SearchResults),
     InitWebView,
     ShowWebView,
 }
@@ -142,6 +144,8 @@ struct App {
     initialized: bool,
     webview_visible: bool,
     splash_stop: Arc<AtomicBool>,
+    /// Bumped by each folder search so older, slower ones stop early.
+    search_generation: Arc<AtomicU64>,
     /// Keeps this process the single instance for as long as it runs.
     _instance_guard: single_instance::InstanceGuard,
 }
@@ -223,7 +227,7 @@ impl App {
                         self.docs.open_paths(&paths, &page);
                     }
                     UserEvent::PickedFolder(dir) => {
-                        if let Some(tree) = folder::scan_folder(&dir) {
+                        if let Some(tree) = self.docs.open_folder(&dir) {
                             page.set_folder(&tree);
                         }
                     }
@@ -255,6 +259,7 @@ impl App {
                     UserEvent::PrintCompleted { success, message } => {
                         page.print_done(success, &message);
                     }
+                    UserEvent::SearchDone(results) => page.search_results(&results),
                     UserEvent::FileChanged(path) => {
                         if let Some(doc) = self.docs.reload_changed(&path) {
                             page.update_doc(&doc);
@@ -289,6 +294,19 @@ impl App {
                 return;
             }
             IpcMessage::Ready => return self.on_page_ready(),
+            IpcMessage::SearchFolder { id, root, query } => {
+                // Only folders the user opened; anything else is ignored.
+                if let Some(dir) = self.docs.known_folder(&root) {
+                    search::spawn_search(
+                        self.proxy.clone(),
+                        Arc::clone(&self.search_generation),
+                        id,
+                        dir,
+                        query,
+                    );
+                }
+                return;
+            }
             _ => {}
         }
 
@@ -299,7 +317,9 @@ impl App {
                 self.docs.open_paths(&[PathBuf::from(path)], &page);
             }
             IpcMessage::RefreshFolder { path } => {
-                if let Some(tree) = folder::scan_folder(Path::new(&path)) {
+                if let Some(dir) = self.docs.known_folder(&path)
+                    && let Some(tree) = folder::scan_folder(&dir)
+                {
                     page.set_folder(&tree);
                 }
             }
@@ -340,7 +360,7 @@ impl App {
                     return;
                 };
                 if resolved.is_dir() {
-                    if let Some(tree) = folder::scan_folder(&resolved) {
+                    if let Some(tree) = self.docs.open_folder(&resolved) {
                         page.set_folder(&tree);
                     }
                 } else if resolved.is_file() && markdown::is_supported_file(&resolved) {
@@ -493,6 +513,7 @@ fn main() {
         initialized: false,
         webview_visible: false,
         splash_stop,
+        search_generation: Arc::new(AtomicU64::new(0)),
         _instance_guard: instance_guard,
     };
 
