@@ -343,7 +343,7 @@ mod win {
             assert_eq!(unsafe { RegOverridePredefKey(HKEY_CURRENT_USER, Some(hkey)) }, ERROR_SUCCESS);
             let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));
             unsafe {
-                RegOverridePredefKey(HKEY_CURRENT_USER, None);
+                let _ = RegOverridePredefKey(HKEY_CURRENT_USER, None);
                 let _ = RegCloseKey(hkey);
                 let _ = RegDeleteTreeW(HKEY_CURRENT_USER, PCWSTR(scratch_w.as_ptr()));
                 let parent_w = to_wide_null("Software");
