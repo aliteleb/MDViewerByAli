@@ -987,10 +987,59 @@
     dropOverlay.classList.toggle('hidden', !active);
   };
 
+  // ── HTML Sanitizing ────────────────────────────────────────────
+  // Markdown may contain raw HTML. Parse it in a detached DOMParser document
+  // (scripting disabled, no resource loads) and strip anything that could
+  // execute code before it reaches the live DOM. The page CSP is the second layer.
+  const BLOCKED_TAGS = new Set([
+    'script', 'iframe', 'frame', 'frameset', 'object', 'embed', 'applet',
+    'form', 'meta', 'base', 'link', 'style', 'noscript', 'template',
+    'portal', 'set', 'animate', 'animatemotion', 'animatetransform', 'handler',
+  ]);
+  const URL_ATTRS = new Set(['href', 'src', 'xlink:href', 'action', 'formaction', 'poster', 'background', 'data', 'cite', 'srcset']);
+  const SAFE_SCHEMES = new Set(['http', 'https', 'mailto']);
+
+  function isSafeUrl(value, attrName) {
+    const compact = String(value).replace(/[\u0000-\u0020\u007f-\u009f]/g, '').toLowerCase();
+    const m = /^([a-z][a-z0-9+.-]*):/.exec(compact);
+    if (!m) return true; // relative URL or #anchor
+    const scheme = m[1];
+    if (SAFE_SCHEMES.has(scheme)) return true;
+    if (scheme.length === 1) return true; // Windows drive letter, e.g. C:/docs/a.md
+    if (scheme === 'data' && attrName === 'src') return /^data:image\/(png|jpe?g|gif|webp|bmp|avif|svg\+xml)[;,]/.test(compact);
+    return false;
+  }
+
+  function sanitizeHtml(html) {
+    const parsed = new DOMParser().parseFromString(`<!DOCTYPE html><body>${html}`, 'text/html');
+    const walker = parsed.createTreeWalker(parsed.body, NodeFilter.SHOW_ELEMENT);
+    const toRemove = [];
+    for (let el = walker.nextNode(); el; el = walker.nextNode()) {
+      if (BLOCKED_TAGS.has(el.localName)) {
+        toRemove.push(el);
+        continue;
+      }
+      for (const attr of Array.from(el.attributes)) {
+        const name = attr.name.toLowerCase();
+        if (name.startsWith('on') || name === 'srcdoc' || name === 'formaction') {
+          el.removeAttribute(attr.name);
+        } else if (URL_ATTRS.has(name) && !isSafeUrl(attr.value, name)) {
+          el.removeAttribute(attr.name);
+        }
+      }
+    }
+    toRemove.forEach((el) => el.remove());
+    const fragment = document.createDocumentFragment();
+    for (const node of Array.from(parsed.body.childNodes)) {
+      fragment.appendChild(document.adoptNode(node));
+    }
+    return fragment;
+  }
+
   // ── Document Rendering ─────────────────────────────────────────
   function renderDocumentIntoWorkspace(doc, restoreScrollTop) {
     document.title = `${doc.filename} — MDViewerByAli`;
-    mdBody.innerHTML = doc.html;
+    mdBody.replaceChildren(sanitizeHtml(doc.html));
     if (state.rawMode) syncRawView(doc);
 
     updateSidebarVisibility();
@@ -1238,7 +1287,7 @@
       connected.forEach((el) => el.classList.remove('mermaid-loading'));
       mermaid.initialize({
         startOnLoad: false,
-        securityLevel: 'loose',
+        securityLevel: 'strict',
         theme: state.dark ? 'dark' : 'default',
       });
       mermaid.run({ nodes: connected });
@@ -1274,7 +1323,7 @@
       connected.forEach((el) => el.classList.remove('mermaid-loading'));
       mermaid.initialize({
         startOnLoad: false,
-        securityLevel: 'loose',
+        securityLevel: 'strict',
         theme: useDark ? 'dark' : 'default',
       });
       mermaid.run({ nodes: connected });

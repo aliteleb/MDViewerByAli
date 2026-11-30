@@ -40,21 +40,59 @@ const APP_JS: &[u8] = include_bytes!("../assets/app/app.js");
 const MERMAID_JS: &[u8] = include_bytes!("../assets/vendor/mermaid.min.js");
 const HIGHLIGHT_JS: &[u8] = include_bytes!("../assets/vendor/highlight.min.js");
 
+/// Per-launch random nonce that authorizes the app's own inline script.
+fn script_nonce() -> String {
+    use std::hash::{BuildHasher, Hasher};
+    let a = std::collections::hash_map::RandomState::new().build_hasher().finish();
+    let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+    h.write_u128(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0),
+    );
+    h.write_u32(std::process::id());
+    format!("{a:016x}{:016x}", h.finish())
+}
+
+/// Content-Security-Policy for the viewer page. Only the app's nonce-tagged
+/// script and its bundled vendor scripts may run, so HTML inside a Markdown
+/// document (inline handlers, `javascript:` URLs, injected scripts) cannot
+/// reach the IPC bridge.
+fn content_security_policy(nonce: &str) -> String {
+    format!(
+        "default-src 'self'; script-src 'self' 'nonce-{nonce}'; \
+         style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https: http:; \
+         font-src 'self' data:; connect-src 'self'; object-src 'none'; \
+         frame-src 'none'; base-uri 'none'; form-action 'none'"
+    )
+}
+
 fn inlined_index_html() -> &'static [u8] {
     static INLINED: OnceLock<Vec<u8>> = OnceLock::new();
     INLINED
         .get_or_init(|| {
+            let nonce = script_nonce();
+            let csp = content_security_policy(&nonce);
             let html = String::from_utf8_lossy(INDEX_HTML);
             let css = String::from_utf8_lossy(STYLES_CSS);
             let js = String::from_utf8_lossy(APP_JS);
-            let with_css = html.replacen(
+            let with_csp = html.replacen(
+                r#"<meta charset="UTF-8" />"#,
+                &format!(
+                    r#"<meta charset="UTF-8" />
+  <meta http-equiv="Content-Security-Policy" content="{csp}" />"#
+                ),
+                1,
+            );
+            let with_css = with_csp.replacen(
                 r#"<link rel="stylesheet" href="/styles.css" />"#,
                 &format!("<style>{css}</style>"),
                 1,
             );
             let with_js = with_css.replacen(
                 r#"<script src="/app.js"></script>"#,
-                &format!("<script>{js}</script>"),
+                &format!(r#"<script nonce="{nonce}">{js}</script>"#),
                 1,
             );
             with_js.into_bytes()
@@ -195,13 +233,15 @@ fn url_decode(input: &str) -> String {
     String::from_utf8_lossy(&out).to_string()
 }
 
-fn mime_for_path(path: &Path) -> &'static str {
+/// MIME type for a local image; `None` for anything that is not an image,
+/// which `/local-file` refuses to serve.
+fn image_mime_for_path(path: &Path) -> Option<&'static str> {
     let ext = path
         .extension()
         .and_then(|e| e.to_str())
         .unwrap_or("")
         .to_ascii_lowercase();
-    match ext.as_str() {
+    Some(match ext.as_str() {
         "png" => "image/png",
         "jpg" | "jpeg" => "image/jpeg",
         "gif" => "image/gif",
@@ -209,8 +249,9 @@ fn mime_for_path(path: &Path) -> &'static str {
         "webp" => "image/webp",
         "bmp" => "image/bmp",
         "ico" => "image/x-icon",
-        _ => "application/octet-stream",
-    }
+        "avif" => "image/avif",
+        _ => return None,
+    })
 }
 
 fn static_response(body: &'static [u8], content_type: &'static str) -> Response<Cow<'static, [u8]>> {
@@ -263,6 +304,10 @@ fn handle_local_file(
         return error_response(StatusCode::NOT_FOUND, "File not found");
     };
 
+    let Some(mime) = image_mime_for_path(&canonical) else {
+        return error_response(StatusCode::FORBIDDEN, "Only image files can be loaded");
+    };
+
     let allowed = allowed_dirs
         .lock()
         .map(|dirs| dirs.iter().any(|dir| canonical.starts_with(dir)))
@@ -275,7 +320,6 @@ fn handle_local_file(
         return error_response(StatusCode::NOT_FOUND, "Unable to read file");
     };
 
-    let mime = mime_for_path(&canonical);
     Response::builder()
         .status(StatusCode::OK)
         .header("Content-Type", mime)
@@ -297,6 +341,27 @@ fn push_folder_to_webview(webview: &WebView, tree: &folder::FolderTree) {
     }
 }
 
+/// Files the user has opened or saved through a dialog. In-place saves from
+/// the page are only accepted for these, so the IPC bridge can never be used
+/// to write an arbitrary path.
+fn known_docs() -> &'static Mutex<HashSet<String>> {
+    static KNOWN: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+    KNOWN.get_or_init(|| Mutex::new(HashSet::new()))
+}
+
+fn remember_doc(path: &Path) {
+    if let Ok(mut set) = known_docs().lock() {
+        set.insert(folder::path_key(path));
+    }
+}
+
+fn is_known_doc(path: &Path) -> bool {
+    known_docs()
+        .lock()
+        .map(|set| set.contains(&folder::path_key(path)))
+        .unwrap_or(false)
+}
+
 fn load_and_watch_file(
     raw_path: &Path,
     allowed_dirs: &Arc<Mutex<HashSet<PathBuf>>>,
@@ -307,6 +372,7 @@ fn load_and_watch_file(
     }
     let path = fs::canonicalize(raw_path).unwrap_or_else(|_| raw_path.to_path_buf());
     let content = fs::read_to_string(&path).ok()?;
+    remember_doc(&path);
 
     if let Some(parent) = path.parent()
         && let Ok(mut dirs) = allowed_dirs.lock()
@@ -812,6 +878,7 @@ fn main() {
                                 ));
                             }
                         } else {
+                            remember_doc(&canonical);
                             if let Some(parent) = canonical.parent()
                                 && let Ok(mut dirs) = allowed_dirs.lock()
                             {
@@ -820,10 +887,7 @@ fn main() {
                             if let Some(w) = file_watcher.as_mut() {
                                 w.watch(&canonical);
                             }
-                            last_self_saves.insert(
-                                folder::normalize_path_str(&canonical).to_ascii_lowercase(),
-                                Instant::now(),
-                            );
+                            last_self_saves.insert(folder::path_key(&canonical), Instant::now());
                             let rendered = markdown::render_document(&content, &canonical);
                             if let (Ok(op), Ok(doc_json)) = (
                                 serde_json::to_string(&old_path),
@@ -866,7 +930,7 @@ fn main() {
                     }
                 }
                 UserEvent::FileChanged(path) => {
-                    let key = folder::normalize_path_str(&path).to_ascii_lowercase();
+                    let key = folder::path_key(&path);
                     if let Some(t) = last_self_saves.get(&key)
                         && t.elapsed() < Duration::from_millis(1200)
                     {
@@ -981,7 +1045,15 @@ fn main() {
                                     spawn_save_as_dialog(proxy.clone(), path, content);
                                 } else {
                                     let target = PathBuf::from(&path);
-                                    if let Err(err) = fs::write(&target, &content) {
+                                    let write_result = if is_known_doc(&target) {
+                                        fs::write(&target, &content)
+                                    } else {
+                                        Err(std::io::Error::new(
+                                            std::io::ErrorKind::PermissionDenied,
+                                            "Refused to save: this file was not opened in the viewer",
+                                        ))
+                                    };
+                                    if let Err(err) = write_result {
                                         if let (Ok(op), Ok(e)) = (
                                             serde_json::to_string(&path),
                                             serde_json::to_string(&err.to_string()),
@@ -991,10 +1063,7 @@ fn main() {
                                             ));
                                         }
                                     } else {
-                                        last_self_saves.insert(
-                                            folder::normalize_path_str(&target).to_ascii_lowercase(),
-                                            Instant::now(),
-                                        );
+                                        last_self_saves.insert(folder::path_key(&target), Instant::now());
                                         let rendered = markdown::render_document(&content, &target);
                                         if let (Ok(op), Ok(doc_json)) = (
                                             serde_json::to_string(&path),

@@ -40,6 +40,17 @@ pub struct FolderTree {
 }
 
 /// Strip Windows verbatim path prefix `\\?\` and normalize path string for comparison.
+/// Stable comparison key for a file path: strips the `\\?\` prefix and, on
+/// Windows, ignores case so canonical and display forms of a path match.
+pub fn path_key(path: &Path) -> String {
+    let normalized = normalize_path_str(path);
+    if cfg!(windows) {
+        normalized.to_lowercase()
+    } else {
+        normalized
+    }
+}
+
 pub fn normalize_path_str(path: &Path) -> String {
     let raw = path.to_string_lossy();
     #[cfg(windows)]
