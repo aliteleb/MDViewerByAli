@@ -1060,6 +1060,74 @@
     dropOverlay.classList.toggle('hidden', !active);
   };
 
+  // ── Text Direction (Arabic / English) ──────────────────────────
+  // Each block's direction comes from the majority of its letters, leaning
+  // towards the document's own direction. So in an Arabic document a line
+  // that merely *starts* with an English term ("**Allow Over/Under:** يسمح …")
+  // still reads right-to-left, while a fully English line stays left-to-right.
+  // Code, math and diagrams are left out of the count (they are always LTR).
+  const RTL_CHAR = /[\u0590-\u08FF\uFB1D-\uFDFF\uFE70-\uFEFF]/;
+  const LETTER = /\p{L}/u;
+  const DIR_SKIP = 'code, pre, kbd, .code-block, .katex, .mdv-math-inline, .mdv-math-display, .mermaid, svg, .mdv-heading-anchor';
+  const DIR_BLOCKS = 'p, li, h1, h2, h3, h4, h5, h6, td, th, dt, dd, summary, figcaption, blockquote, ul, ol, table, details, .mdv-alert';
+
+  function countLetters(root) {
+    let rtl = 0;
+    let ltr = 0;
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
+      acceptNode: (node) => (node.parentElement && node.parentElement.closest(DIR_SKIP)
+        ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT),
+    });
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      for (const ch of node.nodeValue) {
+        if (RTL_CHAR.test(ch)) rtl++;
+        else if (LETTER.test(ch)) ltr++;
+      }
+    }
+    return { rtl, ltr };
+  }
+
+  /** 'rtl' or 'ltr' for a letter count; `fallback` when there are no letters. */
+  function directionFor({ rtl, ltr }, docRtl, fallback) {
+    if (rtl === 0 && ltr === 0) return fallback;
+    const share = rtl / (rtl + ltr);
+    // Lean towards the document's direction for mixed lines.
+    return share >= (docRtl ? 0.3 : 0.6) ? 'rtl' : 'ltr';
+  }
+
+  function applyTextDirection(root) {
+    // Document direction: Arabic if most letters are Arabic, or if the
+    // document *starts* in Arabic and Arabic is still a sizeable share.
+    const docCount = countLetters(root);
+    const total = docCount.rtl + docCount.ltr;
+    const share = total ? docCount.rtl / total : 0;
+    const firstBlock = Array.from(root.querySelectorAll('h1, h2, h3, h4, h5, h6, p, li, td, th'))
+      .find((el) => !el.closest(DIR_SKIP) && LETTER.test(el.textContent));
+    const startsRtl = firstBlock ? directionFor(countLetters(firstBlock), false, 'ltr') === 'rtl' : false;
+    const docRtl = share >= 0.5 || (startsRtl && share >= 0.3);
+    const docDir = docRtl ? 'rtl' : 'ltr';
+    root.dir = docDir;
+
+    const blocks = Array.from(root.querySelectorAll(DIR_BLOCKS)).filter((el) => !el.closest(DIR_SKIP));
+    for (const el of blocks) {
+      if (el.matches('ul, ol, table')) continue; // decided below
+      el.dir = directionFor(countLetters(el), docRtl, docDir);
+    }
+    // Tables keep the document's column order.
+    root.querySelectorAll('table').forEach((t) => { if (!t.closest(DIR_SKIP)) t.dir = docDir; });
+    // Lists follow the majority of their items, so bullets stay on one side;
+    // an item going the other way keeps its bullet next to its own text.
+    // Innermost lists first, so nested lists are settled before their parents.
+    const lists = Array.from(root.querySelectorAll('ul, ol')).filter((l) => !l.closest(DIR_SKIP)).reverse();
+    for (const list of lists) {
+      const items = Array.from(list.children).filter((c) => c.tagName === 'LI');
+      const rtlItems = items.filter((li) => li.dir === 'rtl').length;
+      const ltrItems = items.length - rtlItems;
+      list.dir = rtlItems > ltrItems ? 'rtl' : ltrItems > rtlItems ? 'ltr' : docDir;
+      items.forEach((li) => li.classList.toggle('mdv-dir-against-list', li.dir !== list.dir));
+    }
+  }
+
   // ── HTML Sanitizing ────────────────────────────────────────────
   // Markdown may contain raw HTML. Parse it in a detached DOMParser document
   // (scripting disabled, no resource loads) and strip anything that could
@@ -1114,7 +1182,10 @@
     document.title = `${doc.filename} — MDViewerByAli`;
     mdBody.replaceChildren(sanitizeHtml(doc.html));
     const jsonToc = doc.is_json ? renderJsonDocument(mdBody, doc, activeTab()) : null;
-    if (!doc.is_json) jsonView = null;
+    if (!doc.is_json) {
+      jsonView = null;
+      applyTextDirection(mdBody);
+    }
     if (state.rawMode) syncRawView(doc);
 
     updateSidebarVisibility();

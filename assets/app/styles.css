@@ -1103,7 +1103,21 @@ html[data-theme="light"] .editor-status.dirty {
 .mdv-body blockquote,
 .mdv-body td,
 .mdv-body th {
-  unicode-bidi: plaintext;
+  /* Each block gets an explicit dir (see applyTextDirection in app.js);
+     isolate keeps it from leaking into neighbouring blocks. */
+  unicode-bidi: isolate;
+}
+
+/* A list item whose direction differs from its list keeps the bullet next
+   to its own text instead of on the far side of the list. */
+.mdv-body li.mdv-dir-against-list {
+  list-style-position: inside;
+}
+
+/* Inline code and keys keep their own direction inside right-to-left text. */
+.mdv-body :not(pre) > code,
+.mdv-body kbd {
+  unicode-bidi: isolate;
 }
 
 .mdv-body h1,
