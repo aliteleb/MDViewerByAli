@@ -17,7 +17,7 @@ use crate::{font_assets, katex_assets};
 pub const START_URL: &str = "http://mdviewer.localhost/index.html";
 
 const INDEX_HTML: &[u8] = include_bytes!("../assets/app/index.html");
-const STYLES_CSS: &[u8] = include_bytes!("../assets/app/styles.css");
+pub(crate) const STYLES_CSS: &[u8] = include_bytes!("../assets/app/styles.css");
 const APP_JS: &[u8] = include_bytes!("../assets/app/app.js");
 const MERMAID_JS: &[u8] = include_bytes!("../assets/vendor/mermaid.min.js");
 const HIGHLIGHT_JS: &[u8] = include_bytes!("../assets/vendor/highlight.min.js");
@@ -189,45 +189,49 @@ fn error_response(status: StatusCode, msg: &'static str) -> Response<Body> {
         .unwrap()
 }
 
-fn handle_local_file(query: Option<&str>, allowed_dirs: &AllowedDirs) -> Response<Body> {
-    let Some(q) = query else {
-        return error_response(StatusCode::BAD_REQUEST, "Missing path query");
-    };
-
-    let raw_path = q
+/// Reads the image a `/local-file?path=...` query points at, if it is an
+/// image inside a folder of an open document. Shared by the protocol handler
+/// and HTML export (which embeds these images).
+pub fn read_local_image(
+    query: &str,
+    allowed_dirs: &AllowedDirs,
+) -> Result<(Vec<u8>, &'static str), (StatusCode, &'static str)> {
+    let path_str = query
         .split('&')
         .find_map(|pair| pair.strip_prefix("path="))
-        .map(url_decode);
+        .map(url_decode)
+        .ok_or((StatusCode::BAD_REQUEST, "Missing path parameter"))?;
 
-    let Some(path_str) = raw_path else {
-        return error_response(StatusCode::BAD_REQUEST, "Missing path parameter");
-    };
+    let canonical =
+        fs::canonicalize(&path_str).map_err(|_| (StatusCode::NOT_FOUND, "File not found"))?;
 
-    let Ok(canonical) = fs::canonicalize(&path_str) else {
-        return error_response(StatusCode::NOT_FOUND, "File not found");
-    };
-
-    let Some(mime) = image_mime_for_path(&canonical) else {
-        return error_response(StatusCode::FORBIDDEN, "Only image files can be loaded");
-    };
+    let mime = image_mime_for_path(&canonical)
+        .ok_or((StatusCode::FORBIDDEN, "Only image files can be loaded"))?;
 
     let allowed = allowed_dirs
         .lock()
         .map(|dirs| dirs.iter().any(|dir| canonical.starts_with(dir)))
         .unwrap_or(false);
     if !allowed {
-        return error_response(StatusCode::FORBIDDEN, "Path outside open document directory");
+        return Err((StatusCode::FORBIDDEN, "Path outside open document directory"));
     }
 
-    let Ok(bytes) = fs::read(&canonical) else {
-        return error_response(StatusCode::NOT_FOUND, "Unable to read file");
-    };
+    let bytes = fs::read(&canonical).map_err(|_| (StatusCode::NOT_FOUND, "Unable to read file"))?;
+    Ok((bytes, mime))
+}
 
-    Response::builder()
-        .status(StatusCode::OK)
-        .header("Content-Type", mime)
-        .body(Cow::Owned(bytes))
-        .unwrap()
+fn handle_local_file(query: Option<&str>, allowed_dirs: &AllowedDirs) -> Response<Body> {
+    let Some(q) = query else {
+        return error_response(StatusCode::BAD_REQUEST, "Missing path query");
+    };
+    match read_local_image(q, allowed_dirs) {
+        Ok((bytes, mime)) => Response::builder()
+            .status(StatusCode::OK)
+            .header("Content-Type", mime)
+            .body(Cow::Owned(bytes))
+            .unwrap(),
+        Err((status, msg)) => error_response(status, msg),
+    }
 }
 
 #[cfg(test)]

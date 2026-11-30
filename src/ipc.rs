@@ -2,7 +2,7 @@
 
 use serde::Deserialize;
 
-use crate::{printing::PrintOptions, session::SessionState};
+use crate::{html_export::HtmlExport, printing::PrintOptions, session::SessionState};
 
 #[derive(Debug, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -61,6 +61,20 @@ pub enum IpcMessage {
         id: u64,
         root: String,
         query: String,
+    },
+    /// Open an entry of the Recent list (ignored if the path is not on it).
+    OpenRecent {
+        path: String,
+    },
+    RemoveRecent {
+        path: String,
+    },
+    ClearRecent,
+    /// Export the rendered document as a standalone .html (asks where to save).
+    ExportHtml {
+        suggested_name: String,
+        current_path: Option<String>,
+        export: Box<HtmlExport>,
     },
 }
 

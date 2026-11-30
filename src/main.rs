@@ -9,10 +9,12 @@ mod emoji;
 mod file_assoc;
 mod folder;
 mod font_assets;
+mod html_export;
 mod ipc;
 mod katex_assets;
 mod markdown;
 mod printing;
+mod recent;
 mod save;
 mod search;
 mod session;
@@ -51,6 +53,10 @@ pub enum UserEvent {
     PickedPdfOutput {
         path: PathBuf,
         options: printing::PrintOptions,
+    },
+    PickedHtmlOutput {
+        path: PathBuf,
+        export: Box<html_export::HtmlExport>,
     },
     PickedSaveAs {
         old_path: String,
@@ -158,7 +164,10 @@ impl App {
             Event::RedrawRequested(_) if !self.webview_visible => {
                 dwm::paint_loading_splash(self.live_session.dark);
             }
-            Event::UserEvent(user_event) => self.on_user_event(user_event),
+            Event::UserEvent(user_event) => {
+                self.on_user_event(user_event);
+                self.sync_recent();
+            }
             _ => {}
         }
     }
@@ -236,6 +245,14 @@ impl App {
                             page.print_done(false, &err);
                         }
                     }
+                    UserEvent::PickedHtmlOutput { path, export } => {
+                        let html = html_export::build_html(&export, &self.docs.allowed_dirs());
+                        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                        match save::write_atomic(&path, &html) {
+                            Ok(()) => page.toast(&format!("Exported HTML: {name}"), false),
+                            Err(err) => page.toast(&format!("Failed to export HTML: {err}"), true),
+                        }
+                    }
                     UserEvent::PickedSaveAs {
                         old_path,
                         new_path,
@@ -283,6 +300,13 @@ impl App {
             } => {
                 return dialogs::save_pdf(self.proxy.clone(), suggested_name, current_path, options);
             }
+            IpcMessage::ExportHtml {
+                suggested_name,
+                current_path,
+                export,
+            } => {
+                return dialogs::save_html(self.proxy.clone(), suggested_name, current_path, export);
+            }
             IpcMessage::CloseTab { path } => return self.docs.unwatch(Path::new(&path)),
             IpcMessage::SetTheme { dark } => return dwm::apply_titlebar_theme(dark),
             IpcMessage::OpenExternal { url } => return dwm::open_external_url(&url),
@@ -294,6 +318,8 @@ impl App {
                 return;
             }
             IpcMessage::Ready => return self.on_page_ready(),
+            IpcMessage::RemoveRecent { path } => return self.docs.remove_recent(&path),
+            IpcMessage::ClearRecent => return self.docs.clear_recent(),
             IpcMessage::SearchFolder { id, root, query } => {
                 // Only folders the user opened; anything else is ignored.
                 if let Some(dir) = self.docs.known_folder(&root) {
@@ -313,6 +339,7 @@ impl App {
         let Some(wv) = self.webview.as_ref() else { return };
         let page = Page(wv);
         match msg {
+            IpcMessage::OpenRecent { path } => self.docs.open_recent(&path, &page),
             IpcMessage::OpenFilePath { path } => {
                 self.docs.open_paths(&[PathBuf::from(path)], &page);
             }
@@ -384,8 +411,19 @@ impl App {
                 self.docs.open_paths(&pending, &page);
             }
         }
+        page.set_recent(&self.docs.recent_items());
         page.hide_loader();
         self.reveal_webview();
+    }
+
+    /// Pushes the Recent list to the page after anything changed it.
+    fn sync_recent(&mut self) {
+        if self.initialized
+            && self.docs.take_recent_changed()
+            && let Some(wv) = self.webview.as_ref()
+        {
+            Page(wv).set_recent(&self.docs.recent_items());
+        }
     }
 
     fn reveal_webview(&mut self) {

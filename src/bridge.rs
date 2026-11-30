@@ -6,7 +6,8 @@ use serde::Serialize;
 use wry::WebView;
 
 use crate::{
-    folder::FolderTree, markdown::RenderedDoc, printing::PrintersInfo, search::SearchResults,
+    folder::FolderTree, markdown::RenderedDoc, printing::PrintersInfo, recent::RecentItem,
+    search::SearchResults,
 };
 
 pub struct Page<'a>(pub &'a WebView);
@@ -55,12 +56,20 @@ impl Page<'_> {
         self.call("__MDV_DRAG__", &[&active]);
     }
 
+    pub fn set_recent(&self, items: &[RecentItem]) {
+        self.call("__MDV_SET_RECENT__", &[&items]);
+    }
+
     pub fn search_results(&self, results: &SearchResults) {
         self.call("__MDV_SEARCH_RESULTS__", &[results]);
     }
 
     pub fn set_printers(&self, info: &PrintersInfo) {
         self.call("__MDV_SET_PRINTERS__", &[info]);
+    }
+
+    pub fn toast(&self, message: &str, is_error: bool) {
+        self.call("__MDV_TOAST__", &[&message, &is_error]);
     }
 
     pub fn print_done(&self, success: bool, message: &str) {

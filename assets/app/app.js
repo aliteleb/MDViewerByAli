@@ -2052,6 +2052,75 @@
   document.getElementById('btn-welcome-open').addEventListener('click', () => postIpc({ type: 'open_dialog' }));
   document.getElementById('btn-welcome-folder').addEventListener('click', () => postIpc({ type: 'open_folder_dialog' }));
   document.getElementById('btn-welcome-demo').addEventListener('click', () => postIpc({ type: 'open_demo' }));
+
+  // ── Recent Files (new-tab page) ────────────────────────────────
+  const welcomeRecent = document.getElementById('welcome-recent');
+  const recentList = document.getElementById('recent-list');
+  const RECENT_ICONS = {
+    file: '<svg width="15" height="15" viewBox="0 0 16 16" fill="none"><path d="M4 2.2h5.2l3 3V13.8a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V3.2a1 1 0 0 1 1-1Z" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/></svg>',
+    folder: '<svg width="15" height="15" viewBox="0 0 16 16" fill="none"><path d="M2 4.2A1.2 1.2 0 0 1 3.2 3h3l1.2 1.4h5.4A1.2 1.2 0 0 1 14 5.6v6.2a1.2 1.2 0 0 1-1.2 1.2H3.2A1.2 1.2 0 0 1 2 11.8V4.2Z" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round"/></svg>',
+  };
+
+  function timeAgo(unixSecs) {
+    const secs = Math.max(0, Date.now() / 1000 - unixSecs);
+    if (secs < 60) return 'just now';
+    if (secs < 3600) return `${Math.floor(secs / 60)} min ago`;
+    if (secs < 86400) return `${Math.floor(secs / 3600)} h ago`;
+    const days = Math.floor(secs / 86400);
+    if (days === 1) return 'yesterday';
+    if (days < 7) return `${days} days ago`;
+    return new Date(unixSecs * 1000).toLocaleDateString();
+  }
+
+  /** Last two folders of a path, e.g. `…\docs\guide`; the row tooltip has the full path. */
+  function shortDir(dir) {
+    const sep = dir.includes('\\') ? '\\' : '/';
+    const parts = dir.split(sep).filter(Boolean);
+    return parts.length > 2 ? `…${sep}${parts.slice(-2).join(sep)}` : dir;
+  }
+
+  window.__MDV_SET_RECENT__ = function (items) {
+    const list = Array.isArray(items) ? items : [];
+    recentList.replaceChildren();
+    welcomeRecent.classList.toggle('hidden', list.length === 0);
+    for (const item of list) {
+      const wrap = document.createElement('div');
+      wrap.className = 'recent-item';
+
+      const row = document.createElement('button');
+      row.type = 'button';
+      row.className = 'recent-row';
+      row.dataset.kind = item.kind;
+      row.title = item.path;
+      const icon = document.createElement('span');
+      icon.className = 'recent-icon';
+      icon.innerHTML = RECENT_ICONS[item.kind] || RECENT_ICONS.file; // static markup only
+      const name = document.createElement('span');
+      name.className = 'recent-name';
+      name.textContent = item.name;
+      const dir = document.createElement('span');
+      dir.className = 'recent-dir';
+      dir.textContent = shortDir(item.dir);
+      const when = document.createElement('span');
+      when.className = 'recent-time';
+      when.textContent = timeAgo(item.opened_at);
+      row.append(icon, name, dir, when);
+      row.addEventListener('click', () => postIpc({ type: 'open_recent', path: item.path }));
+
+      const remove = document.createElement('button');
+      remove.type = 'button';
+      remove.className = 'recent-remove';
+      remove.title = 'Remove from Recent';
+      remove.setAttribute('aria-label', `Remove ${item.name} from Recent`);
+      remove.textContent = '✕';
+      remove.addEventListener('click', () => postIpc({ type: 'remove_recent', path: item.path }));
+
+      wrap.append(row, remove);
+      recentList.appendChild(wrap);
+    }
+  };
+
+  document.getElementById('btn-recent-clear').addEventListener('click', () => postIpc({ type: 'clear_recent' }));
   btnOpenFolder.addEventListener('click', () => postIpc({ type: 'open_folder_dialog' }));
   btnFilesOpen.addEventListener('click', () => postIpc({ type: 'open_folder_dialog' }));
   btnFilesRefresh.addEventListener('click', () => {
@@ -2303,6 +2372,43 @@
   btnZoomReset.addEventListener('click', () => applyZoom(100));
   document.getElementById('btn-print').addEventListener('click', () => openPrintModal(false));
   document.getElementById('btn-export-pdf').addEventListener('click', () => openPrintModal(true));
+
+  // ── Standalone HTML Export ─────────────────────────────────────
+  // Sends the document exactly as rendered (math, diagrams, highlighting
+  // done); the backend embeds styles, fonts and local images into one file.
+  function exportHtml() {
+    const tab = activeTab();
+    if (!tab || tab.kind !== 'doc' || !tab.doc) {
+      window.__MDV_TOAST__('Open a document to export it', true);
+      return;
+    }
+    const container = document.createElement('div');
+    for (const child of Array.from(mdBody.childNodes)) {
+      container.appendChild(child.cloneNode(true));
+    }
+    container.querySelectorAll('.copy-btn').forEach((el) => el.remove());
+    container.querySelectorAll('mark.mdv-hit').forEach((m) => m.replaceWith(document.createTextNode(m.textContent)));
+    // In the viewer, #anchors are resolved by script; in the file they need real ids.
+    container.querySelectorAll('h1[data-slug], h2[data-slug], h3[data-slug], h4[data-slug], h5[data-slug], h6[data-slug]')
+      .forEach((h) => { if (h.dataset.slug) h.id = h.dataset.slug; });
+
+    const baseName = (tab.doc.filename || 'document').replace(/\.[^.]+$/, '');
+    postIpc({
+      type: 'export_html',
+      suggested_name: `${baseName}.html`,
+      current_path: tab.doc.path === 'Welcome-Demo.md' ? null : tab.doc.path,
+      export: {
+        title: baseName,
+        body_html: container.innerHTML,
+        body_class: mdBody.className,
+        dark: state.dark,
+        font_css: (FONT_STACKS[state.fontFamily] || FONT_STACKS.system).css,
+        line_height: LINE_HEIGHTS[state.lineHeight] || LINE_HEIGHTS.normal,
+      },
+    });
+  }
+
+  document.getElementById('btn-export-html').addEventListener('click', exportHtml);
 
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {

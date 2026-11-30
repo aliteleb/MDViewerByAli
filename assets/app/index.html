@@ -175,6 +175,15 @@
           </svg>
           <span>PDF</span>
         </button>
+
+        <button id="btn-export-html" class="tool-btn" type="button" title="Export standalone HTML">
+          <svg width="15" height="15" viewBox="0 0 16 16" fill="none">
+            <circle cx="8" cy="8" r="5.8" stroke="currentColor" stroke-width="1.4" />
+            <path d="M2.4 8h11.2M8 2.2c1.6 1.6 2.4 3.5 2.4 5.8S9.6 12.2 8 13.8M8 2.2C6.4 3.8 5.6 5.7 5.6 8s.8 4.2 2.4 5.8"
+              stroke="currentColor" stroke-width="1.3" stroke-linecap="round" />
+          </svg>
+          <span>HTML</span>
+        </button>
       </div>
     </header>
 
@@ -285,6 +294,14 @@
             Drag &amp; drop any <code>.md</code>, <code>.markdown</code>, <code>.mmd</code>, <code>.mermaid</code> file
             or folder anywhere in this window
           </p>
+
+          <section id="welcome-recent" class="hidden" aria-label="Recently opened">
+            <div class="recent-head">
+              <span>Recent</span>
+              <button id="btn-recent-clear" class="link-btn" type="button">Clear</button>
+            </div>
+            <div id="recent-list"></div>
+          </section>
         </div>
       </main>
 

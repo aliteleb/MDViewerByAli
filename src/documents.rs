@@ -19,6 +19,7 @@ use crate::{
     bridge::Page,
     folder::{self, path_key},
     markdown::{self, RenderedDoc},
+    recent::{RecentItem, RecentKind, RecentList},
     save::{self, SaveError},
     session::{SavedPrintSettings, SavedTab, SessionState},
     watcher::FileWatcher,
@@ -39,6 +40,7 @@ pub struct Documents {
     known_folders: HashSet<String>,
     watcher: Option<FileWatcher>,
     last_self_saves: HashMap<String, Instant>,
+    recent: RecentList,
 }
 
 #[derive(Debug, Serialize)]
@@ -75,6 +77,7 @@ impl Documents {
             known_folders: HashSet::new(),
             watcher: FileWatcher::new(proxy).ok(),
             last_self_saves: HashMap::new(),
+            recent: RecentList::load(),
         }
     }
 
@@ -108,10 +111,17 @@ impl Documents {
         Some(markdown::render_document(&content, &path))
     }
 
-    /// Scans a folder the user chose to open and remembers it as theirs.
-    pub fn open_folder(&mut self, dir: &Path) -> Option<folder::FolderTree> {
+    /// Scans a folder and remembers it as the user's (searchable, refreshable).
+    fn register_folder(&mut self, dir: &Path) -> Option<folder::FolderTree> {
         let tree = folder::scan_folder(dir)?;
         self.known_folders.insert(path_key(Path::new(&tree.root_path)));
+        Some(tree)
+    }
+
+    /// A folder the user chose to open now: registered and added to Recent.
+    pub fn open_folder(&mut self, dir: &Path) -> Option<folder::FolderTree> {
+        let tree = self.register_folder(dir)?;
+        self.recent.record(Path::new(&tree.root_path), RecentKind::Folder);
         Some(tree)
     }
 
@@ -131,9 +141,40 @@ impl Documents {
                     folder_sent = true;
                 }
             } else if let Some(doc) = self.load(raw_path) {
+                self.recent.record(Path::new(&doc.path), RecentKind::File);
                 page.open_doc(&doc);
             }
         }
+    }
+
+    /// Opens an entry from the Recent list. Paths not on the list are ignored.
+    pub fn open_recent(&mut self, path: &str, page: &Page) {
+        let Some(entry) = self.recent.find(path).cloned() else { return };
+        match entry.kind {
+            RecentKind::File => self.open_paths(&[PathBuf::from(&entry.path)], page),
+            RecentKind::Folder => {
+                if let Some(tree) = self.open_folder(Path::new(&entry.path)) {
+                    page.set_folder(&tree);
+                }
+            }
+        }
+    }
+
+    pub fn remove_recent(&mut self, path: &str) {
+        self.recent.remove(path);
+    }
+
+    pub fn clear_recent(&mut self) {
+        self.recent.clear();
+    }
+
+    pub fn recent_items(&self) -> Vec<RecentItem> {
+        self.recent.items()
+    }
+
+    /// True once after the Recent list changed (the page needs a refresh).
+    pub fn take_recent_changed(&mut self) -> bool {
+        self.recent.take_changed()
     }
 
     pub fn unwatch(&mut self, path: &Path) {
@@ -182,6 +223,7 @@ impl Documents {
         save::write_atomic(&canonical, content).map_err(|e| e.to_string())?;
         self.adopt(&canonical);
         self.mark_self_save(&canonical);
+        self.recent.record(&canonical, RecentKind::File);
         Ok(markdown::render_document(content, &canonical))
     }
 
@@ -223,7 +265,7 @@ impl Documents {
         let folder = saved
             .open_folder
             .as_deref()
-            .and_then(|p| self.open_folder(Path::new(p)));
+            .and_then(|p| self.register_folder(Path::new(p)));
 
         RestoredPayload {
             tabs,

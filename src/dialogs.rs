@@ -5,7 +5,7 @@ use std::path::Path;
 
 use tao::event_loop::EventLoopProxy;
 
-use crate::{UserEvent, printing::PrintOptions};
+use crate::{UserEvent, html_export::HtmlExport, printing::PrintOptions};
 
 pub fn pick_files(proxy: EventLoopProxy<UserEvent>) {
     std::thread::spawn(move || {
@@ -72,6 +72,30 @@ pub fn save_pdf(
                 path: out_path,
                 options,
             });
+        }
+    });
+}
+
+pub fn save_html(
+    proxy: EventLoopProxy<UserEvent>,
+    suggested_name: String,
+    current_path: Option<String>,
+    export: Box<HtmlExport>,
+) {
+    std::thread::spawn(move || {
+        let mut dialog = rfd::FileDialog::new()
+            .set_title("Export HTML")
+            .add_filter("HTML Document", &["html", "htm"])
+            .set_file_name(&suggested_name);
+        if let Some(dir) = current_path
+            .as_deref()
+            .and_then(|p| Path::new(p).parent())
+            .filter(|d| d.is_dir())
+        {
+            dialog = dialog.set_directory(dir);
+        }
+        if let Some(path) = dialog.save_file() {
+            let _ = proxy.send_event(UserEvent::PickedHtmlOutput { path, export });
         }
     });
 }
